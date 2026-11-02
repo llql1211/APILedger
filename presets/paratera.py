@@ -1,12 +1,13 @@
 """Paratera 账单导入预设。
 
-真实账单列: 资源名称, 资源ID, 计费方式, 资源类型, 模型, 配置描述, 站点,
+真实账单列: 资源名称, 资源ID, 计费方式, 资源类型, 模型, 规格, 站点,
 交易类型, 交易时间, 账单开始时间, 账单结束时间, 服务费(元), 费用(元), 结算状态
 
 关键点:
-  - type 和 tokens 合并在 "配置描述" 列, 需单格解析, 兼容两种格式:
+  - type 和 tokens 合并在同一单元格, 需单格解析, 兼容两种格式:
       旧版 (2026-07 及以前): "输入:52,110tokens" / "输出:..." / "缓存输入:..."
       新版 (2026-08 起):    "文本输入:61,444tokens" / "文本输出:..." / "缓存输入:..."
+  - 该列 2026-10 起由 "配置描述" 更名为 "规格", 两版表头都要兼容 (见 DESC_COLUMNS)
   - 无 platform 列, 默认填 Paratera
   - 金额在 "费用(元)" 列
 """
@@ -16,8 +17,9 @@ import re
 # 文件名关键词
 MATCH_FILENAME = ["paratera"]
 
-# 表头关键词
-MATCH_HEADERS = ["配置描述", "费用(元)"]
+# 表头关键词: 只取新旧账单都有的稳定列。
+# 2026-10 起明细列由 "配置描述" 改名为 "规格", 不能写进这里, 否则旧账单匹配不上预设。
+MATCH_HEADERS = ["资源名称", "费用(元)"]
 
 # 列名 → 标准字段关键词映射
 COLUMN_MAPPING = {
@@ -54,6 +56,7 @@ MODEL_MAP = {
     "DeepSeek-V4-Flash": "DeepSeek-V4-Flash",
     "DeepSeek-V4-Pro":   "DeepSeek-V4-Pro",
     "DeepSeek-V4.1-Flash": "DeepSeek-V4.1-Flash",
+    "DeepSeek-V4.1-Flash-1017": "DeepSeek-V4.1-Flash-1017",
     "Qwen3.5-122B-A10B": "Qwen3.5-122B-A10B",
     "Qwen3.5-35B-A3B":   "Qwen3.5-35B-A3B",
     "Qwen3.6-Plus":      "Qwen3.6-Plus",
@@ -61,8 +64,21 @@ MODEL_MAP = {
     "GLM-5":             "GLM-5"
 }
 
-# 解析 "配置描述" 列: "输入:52,110tokens" → ("输入", 52110)
+# type/tokens 明细列: 2026-10 起 "配置描述" 更名为 "规格", 按顺序取第一个非空单元格
+DESC_COLUMNS = ("规格", "配置描述")
+
+# 解析明细列: "输入:52,110tokens" → ("输入", 52110)
 DESC_RE = re.compile(r'^(\S+)\s*:\s*([\d,]+)\s*tokens?\s*$')
+
+
+def _get_desc(raw_row: dict) -> str:
+    """取明细单元格文本, 兼容 "规格" / "配置描述" 两种表头。"""
+    for col in DESC_COLUMNS:
+        val = raw_row.get(col)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    return ""
+
 
 # 官方单价表 (元/百万tokens), 可选。供报告展示层"单价吸附":
 # 账单按请求取整导致计算单价微偏 (如 2.01), 与该账单日期生效的官方价
@@ -95,6 +111,7 @@ PRICING = {
         ],
     },
     "DeepSeek-V4.1-Flash": {"input_hit": 0.04, "input_miss": 2.00, "output": 8.00},
+    "DeepSeek-V4.1-Flash-1017": {"input_hit": 0.04, "input_miss": 2.00, "output": 8.00},
     "GLM-5": {"input_hit": 1.50, "input_miss": 6.00, "output": 20.00},
     "GLM-5.3-Flash": {
         "history": [
@@ -111,17 +128,17 @@ PRICING = {
 
 def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     """
-    从 "配置描述" 列解析 type 和 tokens。
+    从明细列 ("规格" 或旧表头 "配置描述") 解析 type 和 tokens。
 
     raw_row:     CSV 原始行 {原始列名: 值}
     mapped_row:  COLUMN_MAPPING 已提取的字段
-    返回合并后的 row。配置描述解析失败则返回 None 跳过该行。
+    返回合并后的 row。明细列解析失败则返回 None 跳过该行。
     """
     # 跳过未结算账单 (结算中: 金额为 0; 待 "已结算" 账单出来后再导入, 避免污染统计)
     if str(raw_row.get("结算状态", "")).strip() == "结算中":
         return None
 
-    desc = str(raw_row.get("配置描述", "")).strip()
+    desc = _get_desc(raw_row)
     m = DESC_RE.match(desc)
     if not m:
         return None

@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from conftest import make_paratera_row, write_xlsx
+from conftest import PARATERA_HEADERS, make_paratera_row, write_xlsx
 from importer import (
     NoPresetError,
     _is_xlsx_file,
@@ -88,6 +88,18 @@ class TestParseRecords:
         assert {r["type"] for r in records} == {"输入", "输出"}
         assert all(r["platform"] == "Paratera" for r in records)
         assert all(r["bill_start"] == "2026-08-01" for r in records)
+
+    def test_paratera_new_spec_header(self, tmp_path):
+        """2026-10 起明细列改名 "规格", 仍能按同一预设解析"""
+        headers = ["规格" if h == "配置描述" else h for h in PARATERA_HEADERS]
+        row = make_paratera_row(desc="文本输入:1,000tokens", cost=0.03, desc_col="规格")
+        path = str(tmp_path / "paratera_2026-10-01_2026-10-31.csv")
+        write_xlsx(path, [row], headers)
+
+        records = parse_records_from_file(path)
+        assert len(records) == 1
+        assert records[0]["type"] == "输入"
+        assert records[0]["tokens"] == 1000
 
     def test_unknown_preset_rejected(self, tmp_path):
         p = tmp_path / "unknown_platform.csv"

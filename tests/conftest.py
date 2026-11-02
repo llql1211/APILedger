@@ -63,10 +63,10 @@ PARATERA_HEADERS = [
 
 def make_paratera_row(project="vscode", model="DeepSeek-V4-Flash",
                       desc="输入:1,000tokens", bill_start="2026-08-01 00:00:00",
-                      cost=0.01):
+                      cost=0.01, desc_col="配置描述"):
     return {
         "资源名称": project, "资源ID": "TOKEN-x", "计费方式": "实时",
-        "资源类型": "API_TOKEN", "模型": model, "配置描述": desc, "站点": "北京一区",
+        "资源类型": "API_TOKEN", "模型": model, desc_col: desc, "站点": "北京一区",
         "交易类型": "实时计费小时结", "交易时间": bill_start,
         "账单开始时间": bill_start, "账单结束时间": bill_start,
         "服务费(元)": 0.0, "费用(元)": cost, "结算状态": "已结算",

@@ -39,10 +39,17 @@ PARATERA_HEADERS = [
     "费用(元)", "结算状态",
 ]
 
+# 2026-10 起明细列 "配置描述" 更名为 "规格"
+PARATERA_HEADERS_NEW = [
+    "规格" if h == "配置描述" else h for h in PARATERA_HEADERS
+]
+
 
 class TestDetectPreset:
-    def test_paratera_match(self):
-        mod = detect_preset("paratera_2026-08-01_2026-08-31.csv", PARATERA_HEADERS)
+    @pytest.mark.parametrize("headers", [PARATERA_HEADERS, PARATERA_HEADERS_NEW],
+                             ids=["old_配置描述", "new_规格"])
+    def test_paratera_match(self, headers):
+        mod = detect_preset("paratera_2026-08-01_2026-08-31.csv", headers)
         assert get_preset_name(mod) == "paratera"
 
     def test_match_is_case_and_space_insensitive(self):
@@ -50,7 +57,7 @@ class TestDetectPreset:
         assert get_preset_name(mod) == "paratera"
 
     def test_no_match_without_header_keywords(self):
-        # 文件名命中但表头缺 "配置描述"/"费用(元)"
+        # 文件名命中但表头缺 "资源名称"/"费用(元)"
         mod = detect_preset("paratera_x.csv", ["模型", "金额"])
         assert mod is None
 

@@ -12,6 +12,7 @@ def paratera():
 
 
 class TestParseRow:
+    @pytest.mark.parametrize("desc_col", ["规格", "配置描述"])
     @pytest.mark.parametrize("desc,expect_type,expect_tokens", [
         # 旧版 (2026-07 及以前)
         ("输入:52,110tokens", "输入", 52110),
@@ -21,27 +22,43 @@ class TestParseRow:
         ("文本输入:61,444tokens", "输入", 61444),
         ("文本输出:9,876tokens", "输出", 9876),
     ])
-    def test_known_formats(self, paratera, desc, expect_type, expect_tokens):
-        row = paratera.parse_row({"配置描述": desc}, {"cost": 1.0})
+    def test_known_formats(self, paratera, desc_col, desc, expect_type, expect_tokens):
+        """新旧两种明细列名 ("规格" / "配置描述") 都能解析"""
+        row = paratera.parse_row({desc_col: desc}, {"cost": 1.0})
         assert row is not None
         assert row["type"] == expect_type
         assert row["tokens"] == expect_tokens
 
-    def test_cached_output_maps_to_output(self, paratera):
+    def test_new_header_preferred_when_both_present(self, paratera):
+        """同一行两列都在时取 "规格" (新表头)"""
+        row = paratera.parse_row(
+            {"规格": "文本输入:2,000tokens", "配置描述": "输入:1,000tokens"},
+            {"cost": 1.0},
+        )
+        assert row["type"] == "输入" and row["tokens"] == 2000
+
+    def test_empty_new_header_falls_back(self, paratera):
+        """新列存在但为空时回退到旧列"""
+        row = paratera.parse_row({"规格": "", "配置描述": "输出:1,000tokens"}, {"cost": 1.0})
+        assert row["type"] == "输出" and row["tokens"] == 1000
+
+    @pytest.mark.parametrize("desc_col", ["规格", "配置描述"])
+    def test_cached_output_maps_to_output(self, paratera, desc_col):
         """缓存输出收费 (¥9/百万), 必须归入输出而不是跳过"""
-        row = paratera.parse_row({"配置描述": "缓存输出:500tokens"}, {"cost": 1.0})
+        row = paratera.parse_row({desc_col: "缓存输出:500tokens"}, {"cost": 1.0})
         assert row["type"] == "输出" and row["tokens"] == 500
 
     def test_cached_storage_skipped(self, paratera):
         """缓存存储免费, 不导入"""
         assert paratera.parse_row({"配置描述": "缓存存储:123tokens"}, {"cost": 0.0}) is None
+        assert paratera.parse_row({"规格": "缓存存储:123tokens"}, {"cost": 0.0}) is None
 
     def test_settling_status_skipped(self, paratera):
         """结算状态为 结算中 的行不导入 (金额为 0, 避免污染统计)"""
         base = {"配置描述": "输入:1,000tokens", "费用(元)": "0.0", "结算状态": "结算中"}
         assert paratera.parse_row(base, {"cost": 0.0}) is None
-        # 已结算正常导入
-        settled = dict(base, 结算状态="已结算")
+        # 已结算正常导入 (新表头)
+        settled = {"规格": "输入:1,000tokens", "费用(元)": "0.5", "结算状态": "已结算"}
         row = paratera.parse_row(settled, {"cost": 0.5})
         assert row is not None and row["tokens"] == 1000
 
@@ -69,5 +86,9 @@ class TestPresetContract:
         assert paratera.DEFAULTS["platform"] == "Paratera"
 
     def test_match_headers(self, paratera):
-        assert "配置描述" in paratera.MATCH_HEADERS
+        # 只用新旧账单共有的稳定列, 明细列名 (规格/配置描述) 不参与匹配
+        assert "资源名称" in paratera.MATCH_HEADERS
         assert "费用(元)" in paratera.MATCH_HEADERS
+
+    def test_desc_columns_cover_both_versions(self, paratera):
+        assert paratera.DESC_COLUMNS == ("规格", "配置描述")

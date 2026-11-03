@@ -394,7 +394,7 @@ def process_single_file_replace(
     流程:
       解析文件 → 取平台集合 + 文件名日期区段 → 查同平台下日期范围重叠的旧账单
       → 打印将替换的清单
-      → 非 dry_run 时先 delete_sources 再 upsert_batch, 最后归档
+      → 非 dry_run 时在同一事务内删旧贡献 + 写新记录 (db.replace_import), 最后归档
 
     互补数据 (同平台但文件名日期区段不重叠) 不受影响, 保持累加。
     同一文件重复导入时, 其旧贡献先删后写, 结果幂等。
@@ -440,8 +440,7 @@ def process_single_file_replace(
             "replaced": replaced, "records": len(records), "deleted": 0, "written": 0,
         }
 
-    deleted = db.delete_sources(replaced)
-    written = db.upsert_batch(records)
+    deleted, written = db.replace_import(replaced, records)
     archive_file(filepath)
 
     return {

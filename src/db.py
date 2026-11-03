@@ -316,7 +316,13 @@ class Database:
         if not records:
             return 0
 
-        cur = self.conn.cursor()
+        with self.conn:
+            return self._upsert_batch_cur(self.conn.cursor(), records)
+
+    def _upsert_batch_cur(
+        self, cur: sqlite3.Cursor, records: List[Dict[str, Any]]
+    ) -> int:
+        """upsert_batch 的主体 (不提交事务, 供 replace_import 复用)"""
         for r in records:
             key = _record_key(r)
             cur.execute(UPSERT_SOURCE_SQL, key + (
@@ -327,7 +333,6 @@ class Database:
             ))
             self._refresh_aggregate(cur, key)
 
-        self.conn.commit()
         return len(records)
 
     def replace_keys_batch(self, records: List[Dict[str, Any]]):
@@ -405,7 +410,14 @@ class Database:
         if not files:
             return 0
 
-        cur = self.conn.cursor()
+        with self.conn:
+            return self._delete_sources_cur(self.conn.cursor(), files)
+
+    def _delete_sources_cur(self, cur: sqlite3.Cursor, files: List[str]) -> int:
+        """delete_sources 的主体 (不提交事务, 供 replace_import / merge_import 复用)"""
+        if not files:
+            return 0
+
         placeholders = ",".join("?" * len(files))
         cur.execute(
             f"""SELECT DISTINCT date, platform, project, model, type
@@ -423,8 +435,29 @@ class Database:
         for key in keys:
             self._refresh_aggregate(cur, key)
 
-        self.conn.commit()
         return deleted
+
+    def replace_import(
+        self, source_files: Any, records: List[Dict[str, Any]]
+    ) -> Tuple[int, int]:
+        """
+        替换导入: 删除旧账单的贡献明细 + 写入新记录, 同一事务。
+
+        单事务的意义: 删除与写入之间任一步失败 (异常 / 进程被杀前的事务未提交 /
+        磁盘满) 都整体回滚, 不会留下"旧数据已删、新数据没写"的空洞。
+
+        参数:
+          source_files: 要整份替换掉的旧账单文件名 (可为空)
+          records:      本次新账单解析出的记录
+
+        返回 (deleted, written), 语义同 delete_sources / upsert_batch 的返回值。
+        """
+        files = _normalize_str_list(source_files)
+        with self.conn:
+            cur = self.conn.cursor()
+            deleted = self._delete_sources_cur(cur, files)
+            written = self._upsert_batch_cur(cur, records or [])
+        return deleted, written
 
     def _refresh_aggregate(self, cur: sqlite3.Cursor, key: tuple):
         """

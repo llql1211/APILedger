@@ -284,6 +284,85 @@ class TestFindOverlappingSourceFiles:
         assert db.find_overlapping_source_files("Paratera", None) == []
 
 
+class TestReplaceImport:
+    """替换导入: 删旧贡献 + 写新记录, 同一事务"""
+
+    def test_returns_deleted_and_written(self, db):
+        db.upsert_batch([
+            make_row(source_file="old_2026-08-01_2026-08-31.csv"),
+            make_row(model="GLM-5-Pro", source_file="old_2026-08-01_2026-08-31.csv"),
+        ])
+        deleted, written = db.replace_import(
+            ["old_2026-08-01_2026-08-31.csv"],
+            [make_row(tokens=9999, cost=9.9, source_file="new_2026-08-01_2026-08-31.csv")],
+        )
+        assert (deleted, written) == (2, 1)
+
+        rows, total = db.query()
+        assert total == 1                      # 旧账单两个 key 都被替换, 只留新 key
+        assert rows[0]["tokens"] == 9999
+        assert rows[0]["source_file"] == "new_2026-08-01_2026-08-31.csv"
+
+    def test_other_files_untouched(self, db):
+        """只替换指定旧账单, 互补文件的贡献照常累加"""
+        db.upsert_batch([
+            make_row(tokens=100, cost=1.0, source_file="a_2026-08-01_2026-08-10.csv"),
+            make_row(tokens=50, cost=0.5, source_file="b_2026-08-11_2026-08-20.csv"),
+        ])
+        db.replace_import(
+            ["a_2026-08-01_2026-08-10.csv"],
+            [make_row(tokens=70, cost=0.7, source_file="c_2026-08-01_2026-08-31.csv")],
+        )
+        rows, _ = db.query()
+        assert rows[0]["tokens"] == 120
+        assert set(rows[0]["source_file"].split(",")) == {
+            "b_2026-08-11_2026-08-20.csv", "c_2026-08-01_2026-08-31.csv",
+        }
+
+    def test_write_failure_rolls_back_delete(self, db):
+        """故障注入: 删掉旧贡献后写入抛异常 → 旧聚合行与贡献明细完整保留"""
+        old_file = "old_2026-08-01_2026-08-31.csv"
+        db.upsert_batch([
+            make_row(tokens=100, cost=1.0, source_file=old_file),
+            make_row(model="GLM-5-Pro", tokens=200, cost=2.0, source_file=old_file),
+        ])
+        before_rows, before_total = db.query()
+        before_src = db.conn.execute(
+            "SELECT date, model, source_file, tokens, cost FROM record_sources ORDER BY model"
+        ).fetchall()
+
+        good = make_row(tokens=9999, cost=9.9, source_file="new_2026-08-01_2026-08-31.csv")
+        bad = make_row(tokens="不是数字", cost=9.9, source_file="new_2026-08-01_2026-08-31.csv")
+
+        with pytest.raises(ValueError):
+            db.replace_import([old_file], [good, bad])
+
+        after_rows, after_total = db.query()
+        assert after_total == before_total == 2
+        assert after_rows == before_rows           # 聚合行原样, 无 tokens=0 空行
+        after_src = db.conn.execute(
+            "SELECT date, model, source_file, tokens, cost FROM record_sources ORDER BY model"
+        ).fetchall()
+        assert after_src == before_src             # 旧贡献没有被删掉
+        assert all(r["source_file"] == old_file for r in after_src)
+
+    def test_failed_import_keeps_db_usable(self, db):
+        """回滚后连接仍可用, 后续正常导入不受影响"""
+        db.upsert_batch([make_row(tokens=100, cost=1.0, source_file="a.csv")])
+        with pytest.raises(ValueError):
+            db.replace_import(["a.csv"], [make_row(tokens="x", cost=1.0, source_file="b.csv")])
+
+        n = db.upsert_batch([make_row(tokens=5, cost=0.5, source_file="c.csv")])
+        assert n == 1
+        assert db.query()[1] == 1
+
+    def test_empty_inputs_are_noop(self, db):
+        db.upsert_batch([make_row(source_file="a.csv")])
+        assert db.replace_import([], []) == (0, 0)
+        assert db.replace_import(None, [make_row(source_file="b.csv")])[1] == 1
+        assert db.query()[1] == 1
+
+
 class TestDeleteSources:
     def test_delete_removes_rows_and_aggregate(self, db):
         """唯一来源被删除 → 聚合行一并删除 (不留 tokens=0 空行)"""

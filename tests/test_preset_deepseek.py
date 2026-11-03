@@ -1,8 +1,24 @@
-"""presets/deepseek.py - 日期转换、调用量跳过、COMPUTED 字段"""
+"""presets/deepseek.py - 新旧账单日期、表头匹配、调用量跳过、COMPUTED 字段"""
 
 import pytest
 
-from presets import apply_computed_fields, get_preset_name, load_all_presets
+from presets import (
+    apply_column_mapping,
+    apply_computed_fields,
+    detect_preset,
+    get_preset_name,
+    load_all_presets,
+)
+
+# 新版 (2026-09 起) / 旧版账单表头
+NEW_HEADERS = [
+    "user_id", "start_time_iso", "end_time_iso", "model", "name",
+    "api_key_name", "api_key", "type", "price", "amount",
+]
+OLD_HEADERS = [
+    "user_id", "utc_date", "model", "api_key_name", "api_key",
+    "type", "price", "amount",
+]
 
 
 @pytest.fixture
@@ -12,20 +28,82 @@ def deepseek():
 
 
 class TestParseRow:
+    def test_iso_datetime_kept_as_date(self, deepseek):
+        row = deepseek.parse_row({}, {"bill_start": "2026-06-22T00:00:00+08:00"})
+        assert row["bill_start"] == "2026-06-22"
+
     def test_yyyymmdd_converted_to_iso(self, deepseek):
-        row = deepseek.parse_row({}, {"bill_start": "20260621", "type": "input"})
+        row = deepseek.parse_row({}, {"bill_start": "20260621"})
         assert row["bill_start"] == "2026-06-21"
 
     def test_iso_date_unchanged(self, deepseek):
-        row = deepseek.parse_row({}, {"bill_start": "2026-06-21", "type": "input"})
+        row = deepseek.parse_row({}, {"bill_start": "2026-06-21"})
         assert row["bill_start"] == "2026-06-21"
 
     def test_request_count_skipped(self, deepseek):
-        assert deepseek.parse_row({}, {"type": "request_count", "bill_start": "20260621"}) is None
+        row = deepseek.parse_row(
+            {}, {"type": "request_count", "bill_start": "2026-06-22T00:00:00+08:00"}
+        )
+        assert row is None
+
+    def test_function_call_skipped(self, deepseek):
+        """工具调用行 amount 是次数不是 tokens, 暂不导入"""
+        row = deepseek.parse_row(
+            {}, {"type": "function_call", "model": "", "tokens": 2,
+                 "bill_start": "2026-11-02T00:00:00+08:00"}
+        )
+        assert row is None
 
     def test_whitespace_tolerated(self, deepseek):
-        row = deepseek.parse_row({}, {"bill_start": " 20260621 ", "type": "input"})
+        row = deepseek.parse_row({}, {"bill_start": " 20260621 "})
         assert row["bill_start"] == "2026-06-21"
+
+
+class TestModelAlias:
+    def _model(self, deepseek, model, bill_start):
+        return deepseek.parse_row({}, {"model": model, "bill_start": bill_start})["model"]
+
+    def test_flash_maps_to_v41_until_1016(self, deepseek):
+        assert self._model(
+            deepseek, "deepseek-flash", "2026-10-16T00:00:00+08:00"
+        ) == "DeepSeek-V4.1-Flash"
+
+    def test_flash_maps_to_1017_from_1017(self, deepseek):
+        assert self._model(
+            deepseek, "deepseek-flash", "2026-10-17T00:00:00+08:00"
+        ) == "DeepSeek-V4.1-Flash-1017"
+        assert self._model(
+            deepseek, "deepseek-flash", "2026-11-02T00:00:00+08:00"
+        ) == "DeepSeek-V4.1-Flash-1017"
+
+    def test_flash_before_v41_is_v4(self, deepseek):
+        assert self._model(
+            deepseek, "deepseek-flash", "2026-06-22T00:00:00+08:00"
+        ) == "DeepSeek-V4-Flash"
+
+    def test_versioned_names_left_to_model_map(self, deepseek):
+        row = deepseek.parse_row(
+            {}, {"model": "deepseek-v4-flash", "bill_start": "2026-06-22T00:00:00+08:00"}
+        )
+        assert row["model"] == "deepseek-v4-flash"
+
+
+class TestHeaderMatch:
+    def test_new_bill_headers_matched(self, deepseek):
+        filename = "deepseek_2026-10-01_2026-10-31.csv"
+        assert get_preset_name(detect_preset(filename, NEW_HEADERS)) == "deepseek"
+
+        mapping = apply_column_mapping(deepseek.COLUMN_MAPPING, NEW_HEADERS)
+        # start_time_iso 不能误取 end_time_iso; name 列忽略
+        assert mapping["bill_start"] == "start_time_iso"
+        assert "name" not in mapping.values()
+
+    def test_old_bill_headers_still_matched(self, deepseek):
+        filename = "deepseek_2026-06-01_2026-06-30.csv"
+        assert get_preset_name(detect_preset(filename, OLD_HEADERS)) == "deepseek"
+
+        mapping = apply_column_mapping(deepseek.COLUMN_MAPPING, OLD_HEADERS)
+        assert mapping["bill_start"] == "utc_date"
 
 
 class TestComputed:

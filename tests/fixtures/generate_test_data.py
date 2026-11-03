@@ -9,6 +9,8 @@ GBK 编码、小时账单等场景 (测试套件本身只依赖 test_deepseek.cs
 
 import csv
 import os
+from datetime import date, timedelta
+
 from openpyxl import Workbook
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -200,31 +202,34 @@ def generate_csv_gbk():
 # ═══════════════════════════════════════════════════════════════
 
 def generate_deepseek_csv():
-    headers = ["user_id", "utc_date", "model", "api_key_name", "api_key",
-               "type", "price", "amount"]
+    # 2026-09 起官方新版账单: utc_date 改为 start_time_iso / end_time_iso, 多一列 name
+    headers = ["user_id", "start_time_iso", "end_time_iso", "model", "name",
+               "api_key_name", "api_key", "type", "price", "amount"]
+
+    def row(user_id, day, model, key_name, key, typ, price, amount):
+        start = f"{day}T00:00:00+08:00"
+        end_day = date.fromisoformat(day) + timedelta(days=1)
+        return {"user_id": user_id, "start_time_iso": start,
+                "end_time_iso": f"{end_day}T00:00:00+08:00",
+                "model": model, "name": model, "api_key_name": key_name,
+                "api_key": key, "type": typ, "price": price, "amount": amount}
+
     records = [
-        # user_id 在导入时会被忽略 (归入 extra)
-        {"user_id": "u001", "utc_date": "2024-06-01", "model": "deepseek-chat",
-         "api_key_name": "default", "api_key": "sk-xxx1",
-         "type": "input_cache_hit_tokens", "price": "0.002", "amount": "5000"},
-        {"user_id": "u001", "utc_date": "2024-06-01", "model": "deepseek-chat",
-         "api_key_name": "default", "api_key": "sk-xxx1",
-         "type": "input_cache_miss_tokens", "price": "0.002", "amount": "3000"},
-        {"user_id": "u001", "utc_date": "2024-06-01", "model": "deepseek-chat",
-         "api_key_name": "default", "api_key": "sk-xxx1",
-         "type": "output_tokens", "price": "0.002", "amount": "8000"},
-        {"user_id": "u001", "utc_date": "2024-06-01", "model": "deepseek-chat",
-         "api_key_name": "default", "api_key": "sk-xxx1",
-         "type": "request_count", "price": "0", "amount": "120"},
-        {"user_id": "u002", "utc_date": "2024-06-02", "model": "deepseek-reasoner",
-         "api_key_name": "prod", "api_key": "sk-xxx2",
-         "type": "input_cache_hit_tokens", "price": "0.004", "amount": "10000"},
-        {"user_id": "u002", "utc_date": "2024-06-02", "model": "deepseek-reasoner",
-         "api_key_name": "prod", "api_key": "sk-xxx2",
-         "type": "output_tokens", "price": "0.004", "amount": "6000"},
-        {"user_id": "u002", "utc_date": "2024-06-02", "model": "deepseek-reasoner",
-         "api_key_name": "prod", "api_key": "sk-xxx2",
-         "type": "request_count", "price": "0", "amount": "50"},
+        # user_id / name 在导入时忽略
+        row("u001", "2024-06-01", "deepseek-chat", "default", "sk-xxx1",
+            "input_cache_hit_tokens", "0.002", "5000"),
+        row("u001", "2024-06-01", "deepseek-chat", "default", "sk-xxx1",
+            "input_cache_miss_tokens", "0.002", "3000"),
+        row("u001", "2024-06-01", "deepseek-chat", "default", "sk-xxx1",
+            "output_tokens", "0.002", "8000"),
+        row("u001", "2024-06-01", "deepseek-chat", "default", "sk-xxx1",
+            "request_count", "", "120"),
+        row("u002", "2024-06-02", "deepseek-reasoner", "prod", "sk-xxx2",
+            "input_cache_hit_tokens", "0.004", "10000"),
+        row("u002", "2024-06-02", "deepseek-reasoner", "prod", "sk-xxx2",
+            "output_tokens", "0.004", "6000"),
+        row("u002", "2024-06-02", "deepseek-reasoner", "prod", "sk-xxx2",
+            "request_count", "", "50"),
     ]
     write_csv("test_deepseek.csv", headers, records, encoding="utf-8-sig")
 

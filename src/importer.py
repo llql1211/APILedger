@@ -9,7 +9,11 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from models import STANDARD_FIELDS
-from db import Database, parse_file_date_range
+from db import (
+    Database,
+    parse_file_date_range,
+    range_covers,
+)
 from paths import INPUT_DIR, ARCHIVE_DIR
 from presets import (
     load_all_presets,
@@ -385,29 +389,69 @@ def archive_file(filepath: str) -> str:
     return dest_name
 
 
+def _split_overlaps(
+    new_range: Optional[tuple], old_files: List[str]
+) -> tuple:
+    """
+    按"新账单区段是否完整覆盖旧账单区段"把重叠旧账单分成两组:
+      full    整份替换 (重导出 / 向下修正都生效)
+      partial 仅部分重叠, 逐 key 合并 (区段外的新数据补进来, 已有的按值高低取舍)
+
+    区段未知 (文件名无日期) 时 range_covers 保守返回 True → 走整份替换,
+    与查找重叠时的保守判断一致。
+    """
+    full: List[str] = []
+    partial: List[str] = []
+    for name in old_files:
+        if range_covers(new_range, parse_file_date_range(name)):
+            full.append(name)
+        else:
+            partial.append(name)
+    return full, partial
+
+
+def _print_kept(kept_rows: List[Dict[str, Any]]) -> None:
+    """列出"新值更低、保留旧值"的行, 便于核对部分导出 (--replace-lower 可强制覆盖)"""
+    if not kept_rows:
+        return
+    print(f"     [保留旧值] {len(kept_rows)} 条同 key 新值更低, 已忽略新值"
+          f" (视为部分导出; 需要向下修正请加 --replace-lower):", flush=True)
+    for k in kept_rows:
+        r = k["row"]
+        print(f"       {str(r.get('bill_start', ''))[:10]} | {r.get('platform', '')} | "
+              f"{r.get('project', '')} | {r.get('model', '')} | {r.get('type', '')}: "
+              f"旧 {k['old_tokens']:,} tokens/¥{k['old_cost']:.4f} > "
+              f"新 {int(r.get('tokens', 0) or 0):,} tokens/¥{float(r.get('cost', 0.0) or 0.0):.4f}"
+              f" (旧账单 {k['old_file']})", flush=True)
+
+
 def process_single_file_replace(
-    db: Database, filepath: str, dry_run: bool = False
+    db: Database, filepath: str, dry_run: bool = False, replace_lower: bool = False
 ) -> Dict[str, Any]:
     """
     单文件导入 (替换模式): 新账单替换同平台、日期范围重叠的旧账单。
 
     流程:
       解析文件 → 取平台集合 + 文件名日期区段 → 查同平台下日期范围重叠的旧账单
-      → 打印将替换的清单
-      → 非 dry_run 时在同一事务内删旧贡献 + 写新记录 (db.replace_import), 最后归档
+      → 按区段覆盖关系分成"整份替换"与"部分重叠逐 key 合并"两组并打印清单
+      → 非 dry_run 时在同一事务内删旧贡献 + 写新记录 (db.merge_import), 最后归档
 
+    完整覆盖的旧账单被整份替换; 仅部分重叠的旧账单按 key 合并:
+    新值 ≥ 旧值才生效, 更低则保留旧值并打印清单 (replace_lower=True 时强制以新值为准)。
     互补数据 (同平台但文件名日期区段不重叠) 不受影响, 保持累加。
-    同一文件重复导入时, 其旧贡献先删后写, 结果幂等。
+    同一文件重复导入时, 其结果幂等。
 
     返回:
     {
         "filename":   str,
         "platforms":  List[str],
         "date_range": (起, 止) | None,
-        "replaced":   List[str],   # 被替换的旧账单文件名
+        "replaced":   List[str],   # 被整份替换的旧账单文件名
+        "merged":     List[str],   # 仅部分重叠、逐 key 合并的旧账单文件名
         "records":    int,         # 本次解析出的记录数
         "deleted":    int,         # 删除的贡献明细行数
         "written":    int,         # 写入的记录数
+        "kept":       int,         # 保留旧值、忽略新值的记录数
     }
     """
     filename = os.path.basename(filepath)
@@ -418,35 +462,48 @@ def process_single_file_replace(
             archive_file(filepath)
         return {
             "filename": filename, "platforms": [], "date_range": None,
-            "replaced": [], "records": 0, "deleted": 0, "written": 0,
+            "replaced": [], "merged": [], "records": 0, "deleted": 0,
+            "written": 0, "kept": 0,
         }
 
     platforms = sorted({r.get("platform", "") for r in records if r.get("platform")})
     new_range = parse_file_date_range(filename)
 
-    replaced = db.find_overlapping_source_files(platforms, new_range)
+    overlapped = db.find_overlapping_source_files(platforms, new_range)
+    replaced, merged = _split_overlaps(new_range, overlapped)
 
     rng = f"{new_range[0]} ~ {new_range[1]}" if new_range else "未知 (文件名无日期)"
     print(f"     范围: 平台 {', '.join(platforms) or '(未指定)'} | 日期 {rng}", flush=True)
     if replaced:
-        print(f"     替换旧账单 {len(replaced)} 个: {', '.join(replaced)}", flush=True)
-    else:
+        print(f"     整份替换旧账单 {len(replaced)} 个: {', '.join(replaced)}", flush=True)
+    if merged:
+        how = "以新值为准 (--replace-lower)" if replace_lower else "逐 key 合并"
+        print(f"     部分重叠旧账单 {len(merged)} 个 ({how}): {', '.join(merged)}", flush=True)
+    if not overlapped:
         print("     未发现重叠账单, 数据累加", flush=True)
 
     if dry_run:
         print("     (dry-run 模式, 跳过替换/写入/归档)", flush=True)
         return {
             "filename": filename, "platforms": platforms, "date_range": new_range,
-            "replaced": replaced, "records": len(records), "deleted": 0, "written": 0,
+            "replaced": replaced, "merged": merged, "records": len(records),
+            "deleted": 0, "written": 0, "kept": 0,
         }
 
-    deleted, written = db.replace_import(replaced, records)
+    result = db.merge_import(
+        records,
+        full_replace_files=replaced,
+        partial_merge_files=merged,
+        prefer_new=replace_lower,
+    )
+    _print_kept(result["kept_rows"])
     archive_file(filepath)
 
     return {
         "filename": filename, "platforms": platforms, "date_range": new_range,
-        "replaced": replaced, "records": len(records),
-        "deleted": deleted, "written": written,
+        "replaced": replaced, "merged": merged, "records": len(records),
+        "deleted": result["deleted"], "written": result["written"],
+        "kept": result["kept"],
     }
 
 

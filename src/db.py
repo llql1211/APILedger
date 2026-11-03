@@ -9,9 +9,12 @@ APILedger - SQLite 数据库管理
   record_sources  贡献明细表, 每 (key, source_file) 一行, 记录每个账单文件
                   对该 key 的贡献。同 key 跨文件时:
                     - 文件名时间区段不重叠 → 互补数据, 贡献累加
-                    - 文件名时间区段重叠   → 重复数据, 默认流程为替换
-                      (delete_sources 删旧账单再写新账单), --legacy 下则
-                      视为冲突交用户裁决 (check_conflicts / replace_keys_batch)
+                    - 文件名时间区段重叠   → 重复数据, 默认流程为替换:
+                        · 新账单区段完整覆盖旧账单 → 整份替换 (replace_import)
+                        · 仅部分重叠 → 逐 key 合并, 新值更高才取代旧值
+                          (merge_import, --replace-lower 强制以新值为准)
+                      --legacy 下则视为冲突交用户裁决 (check_conflicts /
+                      replace_keys_batch)
 """
 
 import os
@@ -116,6 +119,18 @@ def ranges_overlap(
     if a is None or b is None:
         return True
     return a[0] <= b[1] and b[0] <= a[1]
+
+
+def range_covers(
+    outer: Optional[Tuple[str, str]], inner: Optional[Tuple[str, str]]
+) -> bool:
+    """
+    判断 outer 区段是否完整覆盖 inner 区段 (含端点)。
+    任一方未知 (None) 时保守视为覆盖 (整份替换), 与 ranges_overlap 的保守方向一致。
+    """
+    if outer is None or inner is None:
+        return True
+    return outer[0] <= inner[0] and inner[1] <= outer[1]
 
 
 def _normalize_str_list(values: Any) -> List[str]:
@@ -451,13 +466,116 @@ class Database:
           records:      本次新账单解析出的记录
 
         返回 (deleted, written), 语义同 delete_sources / upsert_batch 的返回值。
+        仅整份替换时是 merge_import 的简化调用 (部分重叠合并见 merge_import)。
         """
-        files = _normalize_str_list(source_files)
+        res = self.merge_import(records, full_replace_files=source_files)
+        return res["deleted"], res["written"]
+
+    def merge_import(
+        self,
+        records: List[Dict[str, Any]],
+        full_replace_files: Any = (),
+        partial_merge_files: Any = (),
+        prefer_new: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        替换 + 合并导入, 同一事务。
+
+        旧账单按新账单的文件名区段分两类处理:
+          full_replace_files  新账单区段完整覆盖旧账单 → 整份删除旧贡献, 新值一律生效
+                              (重导出 / 向下修正都能生效, 语义同 replace_import)
+          partial_merge_files 仅部分重叠 → 不整份删除, 逐 key 合并:
+                                - 新旧都有: 新值 tokens/cost ≥ 旧值 → 新值胜;
+                                  低于旧值 → 默认保留旧值 (视为部分导出), 计入 kept
+                                - 旧有新无: 保留旧贡献 (文件区段外的那段数据不丢)
+                                - 新有旧无: 新增
+                              新值胜时删掉这几个旧账单对同 key 的贡献再写入新贡献,
+                              避免同一份数据在聚合里被重复累加。
+
+        参数:
+          records:            本次新账单解析出的记录
+          full_replace_files: 整份替换的旧账单文件名
+          partial_merge_files: 逐 key 合并的旧账单文件名
+          prefer_new:         部分重叠时也以新值为准 (--replace-lower, 用于明确的向下修正)
+
+        返回:
+        {
+            "deleted": int,        # 删除的贡献明细行数 (整份替换 + 被新值取代的旧贡献)
+            "written": int,        # 写入的记录数 (不含被保留旧值挡下的)
+            "kept":    int,        # 保留旧值、忽略本次新值的记录数
+            "kept_rows": [         # 保留旧值的明细, 供终端列出核对
+                {"row", "old_file", "old_tokens", "old_cost"}, ...
+            ],
+        }
+        """
+        full = _normalize_str_list(full_replace_files)
+        partial = _normalize_str_list(partial_merge_files)
+        kept_rows: List[Dict[str, Any]] = []
+
         with self.conn:
             cur = self.conn.cursor()
-            deleted = self._delete_sources_cur(cur, files)
-            written = self._upsert_batch_cur(cur, records or [])
-        return deleted, written
+            deleted = self._delete_sources_cur(cur, full)
+
+            to_write: List[Dict[str, Any]] = []
+            for r in records or []:
+                key = _record_key(r)
+                olds = self._sources_for_key(cur, key, partial)
+                if olds and not prefer_new and _is_lower_value(r, olds):
+                    best = max(
+                        olds,
+                        key=lambda c: (int(c["tokens"] or 0), float(c["cost"] or 0.0)),
+                    )
+                    kept_rows.append({
+                        "row": r,
+                        "old_file": best["source_file"],
+                        "old_tokens": int(best["tokens"] or 0),
+                        "old_cost": float(best["cost"] or 0.0),
+                    })
+                    continue
+                # 新值胜: 这几个旧账单的同 key 贡献由新贡献取代 (否则会重复累加)
+                deleted += self._delete_key_sources_cur(cur, key, partial)
+                to_write.append(r)
+
+            written = self._upsert_batch_cur(cur, to_write)
+
+        return {
+            "deleted": deleted,
+            "written": written,
+            "kept": len(kept_rows),
+            "kept_rows": kept_rows,
+        }
+
+    def _sources_for_key(
+        self, cur: sqlite3.Cursor, key: tuple, files: List[str]
+    ) -> List[Dict[str, Any]]:
+        """取这些账单文件对该 key 的贡献明细 (无文件时返回空)"""
+        if not files:
+            return []
+        placeholders = ",".join("?" * len(files))
+        cur.execute(
+            f"""SELECT source_file, tokens, cost FROM record_sources
+                WHERE date = ? AND platform = ? AND project = ?
+                  AND model = ? AND type = ?
+                  AND source_file IN ({placeholders})""",
+            key + tuple(files),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+    def _delete_key_sources_cur(
+        self, cur: sqlite3.Cursor, key: tuple, files: List[str]
+    ) -> int:
+        """删除这些账单文件对某 key 的贡献明细, 返回删除行数 (聚合行由调用方重算)"""
+        if not files:
+            return 0
+        placeholders = ",".join("?" * len(files))
+        cur.execute(
+            f"""DELETE FROM record_sources
+                WHERE date = ? AND platform = ? AND project = ?
+                  AND model = ? AND type = ?
+                  AND source_file IN ({placeholders})""",
+            key + tuple(files),
+        )
+        return cur.rowcount
 
     def _refresh_aggregate(self, cur: sqlite3.Cursor, key: tuple):
         """
@@ -685,3 +803,21 @@ def _record_key(row: Dict[str, Any]) -> tuple:
         row.get("model", ""),
         row.get("type", ""),
     )
+
+
+def _is_lower_value(
+    row: Dict[str, Any], old_contributions: List[Dict[str, Any]]
+) -> bool:
+    """
+    判断新记录的值是否低于旧贡献 (部分重叠合并时用于"保留旧值")。
+
+    旧账单对该 key 的贡献可能不止一条, 取其中最大的一份作比较基准
+    (多条旧贡献本身是重复数据, 不该累加后当基数)。
+    tokens 或 cost 任一项低于旧值即视为"部分导出", 默认保留旧值;
+    需要明确的向下修正时用 --replace-lower 强制以新值为准。
+    """
+    new_tokens = int(row.get("tokens", 0) or 0)
+    new_cost = float(row.get("cost", 0.0) or 0.0)
+    old_tokens = max(int(c["tokens"] or 0) for c in old_contributions)
+    old_cost = max(float(c["cost"] or 0.0) for c in old_contributions)
+    return new_tokens < old_tokens or new_cost < old_cost - 1e-9

@@ -2,7 +2,10 @@
 
 import pytest
 
-from db import Database, _record_key, parse_file_date_range, ranges_overlap
+from db import (
+    Database, _is_lower_value, _record_key, parse_file_date_range, range_covers,
+    ranges_overlap,
+)
 
 
 def make_row(date="2026-08-01", platform="Paratera", project="vscode",
@@ -38,6 +41,19 @@ class TestFileDateRange:
     ])
     def test_overlap(self, a, b, expected):
         assert ranges_overlap(a, b) == expected
+
+    @pytest.mark.parametrize("outer,inner,expected", [
+        (("2026-08-01", "2026-08-31"), ("2026-08-01", "2026-08-31"), True),   # 完全相同
+        (("2026-08-01", "2026-08-31"), ("2026-08-15", "2026-08-31"), True),   # 覆盖后半段
+        (("2026-08-01", "2026-08-31"), ("2026-08-01", "2026-08-20"), True),   # 覆盖前半段
+        (("2026-08-01", "2026-08-31"), ("2026-08-01", "2026-09-05"), False),  # 超出尾部
+        (("2026-08-15", "2026-08-31"), ("2026-08-01", "2026-08-31"), False),  # 缺头部
+        (("2026-09-01", "2026-09-30"), ("2026-08-01", "2026-08-31"), False),  # 完全不重叠
+        (None, ("2026-08-01", "2026-08-31"), True),                            # 未知保守覆盖
+        (("2026-08-01", "2026-08-31"), None, True),
+    ])
+    def test_covers(self, outer, inner, expected):
+        assert range_covers(outer, inner) == expected
 
 
 def test_record_key():
@@ -361,6 +377,152 @@ class TestReplaceImport:
         assert db.replace_import([], []) == (0, 0)
         assert db.replace_import(None, [make_row(source_file="b.csv")])[1] == 1
         assert db.query()[1] == 1
+
+
+class TestMergeImport:
+    """重叠账单逐 key 合并: 完整覆盖整份替换, 部分重叠按值高低取舍"""
+
+    OLD = "paratera_2026-10-01_2026-10-31.csv"
+    NEW = "paratera_2026-10-15_2026-10-31.csv"
+
+    def _seed(self, db):
+        db.upsert_batch([
+            make_row(date="2026-10-01", tokens=1000, cost=1.0, source_file=self.OLD),
+            make_row(date="2026-10-20", tokens=2000, cost=2.0, source_file=self.OLD),
+        ])
+
+    def _by_date(self, db):
+        return {r["date"]: r for r in db.query()[0]}
+
+    def test_partial_keeps_keys_outside_new_range(self, db):
+        """部分重叠: 新账单区段之外的旧数据不丢"""
+        self._seed(db)
+        res = db.merge_import(
+            [make_row(date="2026-10-20", tokens=2000, cost=2.0, source_file=self.NEW)],
+            partial_merge_files=[self.OLD],
+        )
+        rows = self._by_date(db)
+        assert rows["2026-10-01"]["tokens"] == 1000              # 10-01 不在新区段内 → 保留
+        assert rows["2026-10-01"]["source_file"] == self.OLD
+        assert rows["2026-10-20"]["tokens"] == 2000              # 同值 → 新账单接管
+        assert rows["2026-10-20"]["source_file"] == self.NEW
+        assert res == {"deleted": 1, "written": 1, "kept": 0, "kept_rows": []}
+
+    def test_partial_new_value_wins_when_higher(self, db):
+        self._seed(db)
+        res = db.merge_import(
+            [make_row(date="2026-10-20", tokens=3000, cost=3.0, source_file=self.NEW)],
+            partial_merge_files=[self.OLD],
+        )
+        rows = self._by_date(db)
+        assert rows["2026-10-20"]["tokens"] == 3000              # 不累加成 5000
+        assert res["deleted"] == 1 and res["written"] == 1 and res["kept"] == 0
+
+    def test_partial_lower_value_kept_by_default(self, db):
+        """部分重叠且新值更低 → 视为部分导出, 保留旧值并报告 kept"""
+        self._seed(db)
+        new_row = make_row(date="2026-10-20", tokens=800, cost=0.8, source_file=self.NEW)
+        res = db.merge_import([new_row], partial_merge_files=[self.OLD])
+
+        rows = self._by_date(db)
+        assert rows["2026-10-20"]["tokens"] == 2000              # 旧值保留
+        assert rows["2026-10-20"]["cost"] == pytest.approx(2.0)
+        assert rows["2026-10-20"]["source_file"] == self.OLD
+        assert res["kept"] == 1 and res["written"] == 0 and res["deleted"] == 0
+        kept = res["kept_rows"][0]
+        assert kept["row"] is new_row
+        assert kept["old_file"] == self.OLD
+        assert (kept["old_tokens"], kept["old_cost"]) == (2000, pytest.approx(2.0))
+
+    def test_partial_lower_value_forced_by_prefer_new(self, db):
+        """--replace-lower: 部分重叠也以新值为准 (明确的向下修正)"""
+        self._seed(db)
+        res = db.merge_import(
+            [make_row(date="2026-10-20", tokens=800, cost=0.8, source_file=self.NEW)],
+            partial_merge_files=[self.OLD],
+            prefer_new=True,
+        )
+        rows = self._by_date(db)
+        assert rows["2026-10-20"]["tokens"] == 800
+        assert rows["2026-10-20"]["source_file"] == self.NEW
+        assert res["kept"] == 0 and res["written"] == 1
+
+    def test_full_cover_deletes_disappeared_keys(self, db):
+        """完整覆盖: 重导出中消失的 key 被删除, 即使新值更低也以新值为准"""
+        db.upsert_batch([
+            make_row(date="2026-10-01", model="GLM-5", tokens=1000, cost=1.0,
+                     source_file=self.OLD),
+            make_row(date="2026-10-01", model="Kimi-K2.5", tokens=500, cost=0.5,
+                     source_file=self.OLD),
+        ])
+        res = db.merge_import(
+            [make_row(date="2026-10-01", model="GLM-5", tokens=700, cost=0.7,
+                      source_file="paratera_2026-10-01_2026-10-31_reexport.csv")],
+            full_replace_files=[self.OLD],
+        )
+        rows, total = db.query()
+        assert total == 1                                        # Kimi 行随旧账单删除
+        assert rows[0]["model"] == "GLM-5"
+        assert rows[0]["tokens"] == 700                          # 完整覆盖下向下修正生效
+        assert res == {"deleted": 2, "written": 1, "kept": 0, "kept_rows": []}
+
+    def test_partial_replaces_duplicate_old_contributions(self, db):
+        """多个旧账单都有同 key 的重复贡献时, 新贡献一并取代, 不只删第一个"""
+        db.upsert_batch([
+            make_row(date="2026-10-20", tokens=2000, cost=2.0, source_file=self.OLD),
+            make_row(date="2026-10-20", tokens=2000, cost=2.0,
+                     source_file="paratera_2026-10-10_2026-10-31.csv"),
+        ])
+        res = db.merge_import(
+            [make_row(date="2026-10-20", tokens=2500, cost=2.5, source_file=self.NEW)],
+            partial_merge_files=[self.OLD, "paratera_2026-10-10_2026-10-31.csv"],
+        )
+        rows = self._by_date(db)
+        assert rows["2026-10-20"]["tokens"] == 2500
+        assert res["deleted"] == 2
+
+    def test_complementary_files_untouched(self, db):
+        """区段不重叠的互补贡献不参与合并, 照常累加"""
+        db.upsert_batch([
+            make_row(date="2026-09-15", tokens=100, cost=0.1,
+                     source_file="paratera_2026-09-01_2026-09-30.csv"),
+        ])
+        db.merge_import(
+            [make_row(date="2026-10-20", tokens=200, cost=0.2, source_file=self.NEW)],
+            partial_merge_files=[self.OLD],
+        )
+        rows = self._by_date(db)
+        assert rows["2026-09-15"]["tokens"] == 100
+        assert rows["2026-10-20"]["tokens"] == 200
+
+    def test_empty_inputs_noop(self, db):
+        self._seed(db)
+        res = db.merge_import([])
+        assert res == {"deleted": 0, "written": 0, "kept": 0, "kept_rows": []}
+        assert db.query()[1] == 2
+
+
+class TestIsLowerValue:
+    @pytest.mark.parametrize("new,old,expected", [
+        ((1000, 1.0), (1000, 1.0), False),      # 一致 → 不算更低
+        ((1200, 1.2), (1000, 1.0), False),      # 更高
+        ((900, 1.2), (1000, 1.0), True),        # tokens 更低
+        ((1000, 0.9), (1000, 1.0), True),       # 金额更低 (向下修正)
+        ((0, 0.0), (10, 0.1), True),
+    ])
+    def test_compare(self, new, old, expected):
+        row = make_row(tokens=new[0], cost=new[1])
+        olds = [{"source_file": "a.csv", "tokens": old[0], "cost": old[1]}]
+        assert _is_lower_value(row, olds) is expected
+
+    def test_uses_largest_old_contribution(self):
+        """多条旧贡献 (重复数据) 取最大的一份作基准, 不累加"""
+        row = make_row(tokens=1500, cost=1.5)
+        olds = [
+            {"source_file": "a.csv", "tokens": 1000, "cost": 1.0},
+            {"source_file": "b.csv", "tokens": 2000, "cost": 2.0},
+        ]
+        assert _is_lower_value(row, olds) is True
 
 
 class TestDeleteSources:

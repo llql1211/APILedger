@@ -186,29 +186,142 @@ class TestReplaceImport:
         rows, _ = db.query()
         assert rows[0]["tokens"] == 1000
 
-    def test_overlapping_file_replaced(self, db, import_env, paratera_xlsx_factory, capsys):
-        """区段重叠的新账单替换旧账单, 数值以新账单为准"""
+    def test_partial_overlap_keeps_earlier_days(self, db, import_env, paratera_xlsx_factory, capsys):
+        """仅部分重叠: 旧账单区段截止日之前的数据保留, 同 key 新值更高才生效"""
         old = paratera_xlsx_factory(
-            "paratera_2026-08-01_2026-08-31.csv",
-            [make_paratera_row(model="GLM-5", desc="输入:1,000tokens", cost=0.5)],
+            "paratera_2026-10-01_2026-10-31.csv",
+            [
+                make_paratera_row(model="GLM-5", desc="输入:1,000tokens",
+                                  bill_start="2026-10-01 00:00:00", cost=0.5),
+                make_paratera_row(model="GLM-5", desc="输入:2,000tokens",
+                                  bill_start="2026-10-31 00:00:00", cost=1.0),
+            ],
         )
         process_single_file_replace(db, old)
 
         new = paratera_xlsx_factory(
-            "paratera_2026-08-15_2026-08-31.csv",
-            [make_paratera_row(model="GLM-5", desc="输入:9,999tokens", cost=9.9)],
+            "paratera_2026-10-15_2026-10-31.csv",
+            [make_paratera_row(model="GLM-5", desc="输入:9,999tokens",
+                               bill_start="2026-10-31 00:00:00", cost=9.9)],
         )
         res = process_single_file_replace(db, new)
         out = capsys.readouterr().out
-        assert "替换旧账单 1 个: paratera_2026-08-01_2026-08-31.csv" in out
-        assert res["replaced"] == ["paratera_2026-08-01_2026-08-31.csv"]
-        assert res["deleted"] == 1
+        assert "部分重叠旧账单 1 个 (逐 key 合并): paratera_2026-10-01_2026-10-31.csv" in out
+        assert res["replaced"] == []
+        assert res["merged"] == ["paratera_2026-10-01_2026-10-31.csv"]
+        assert res["deleted"] == 1 and res["written"] == 1 and res["kept"] == 0
 
         rows, total = db.query()
-        assert total == 1                          # 旧聚合行被替换, 无残留空行
-        assert rows[0]["tokens"] == 9999
-        assert rows[0]["cost"] == pytest.approx(9.9)
-        assert rows[0]["source_file"] == "paratera_2026-08-15_2026-08-31.csv"
+        assert total == 2
+        by_date = {r["date"]: r for r in rows}
+        assert by_date["2026-10-01"]["tokens"] == 1000          # 区段外的旧数据不丢
+        assert by_date["2026-10-31"]["tokens"] == 9999          # 新值更高 → 生效
+        assert by_date["2026-10-31"]["source_file"] == "paratera_2026-10-15_2026-10-31.csv"
+
+    def test_partial_lower_value_kept_and_reported(self, db, import_env,
+                                                   paratera_xlsx_factory, capsys):
+        """部分重叠且新值更低 → 保留旧值, 终端列出被忽略的行"""
+        old = paratera_xlsx_factory(
+            "paratera_2026-10-01_2026-10-31.csv",
+            [make_paratera_row(model="GLM-5", desc="输入:2,000tokens",
+                               bill_start="2026-10-20 00:00:00", cost=1.0)],
+        )
+        process_single_file_replace(db, old)
+
+        new = paratera_xlsx_factory(
+            "paratera_2026-10-15_2026-10-31.csv",
+            [make_paratera_row(model="GLM-5", desc="输入:800tokens",
+                               bill_start="2026-10-20 00:00:00", cost=0.4)],
+        )
+        res = process_single_file_replace(db, new)
+        out = capsys.readouterr().out
+        assert res["kept"] == 1 and res["written"] == 0
+        assert "[保留旧值] 1 条" in out
+        assert "旧 2,000 tokens/¥1.0000" in out and "新 800 tokens/¥0.4000" in out
+        assert "paratera_2026-10-01_2026-10-31.csv" in out
+
+        rows, _ = db.query()
+        assert rows[0]["tokens"] == 2000
+        assert rows[0]["source_file"] == "paratera_2026-10-01_2026-10-31.csv"
+        assert not os.path.exists(new)                 # 忽略部分仍归档, 不留待重跑
+
+    def test_replace_lower_overrides_kept_value(self, db, import_env,
+                                                paratera_xlsx_factory):
+        """--replace-lower: 部分重叠时也以新值为准 (明确的向下修正)"""
+        old = paratera_xlsx_factory(
+            "paratera_2026-10-01_2026-10-31.csv",
+            [make_paratera_row(model="GLM-5", desc="输入:2,000tokens",
+                               bill_start="2026-10-20 00:00:00", cost=1.0)],
+        )
+        process_single_file_replace(db, old)
+
+        new = paratera_xlsx_factory(
+            "paratera_2026-10-15_2026-10-31.csv",
+            [make_paratera_row(model="GLM-5", desc="输入:800tokens",
+                               bill_start="2026-10-20 00:00:00", cost=0.4)],
+        )
+        res = process_single_file_replace(db, new, replace_lower=True)
+        assert res["kept"] == 0 and res["written"] == 1
+
+        rows, _ = db.query()
+        assert rows[0]["tokens"] == 800
+        assert rows[0]["source_file"] == "paratera_2026-10-15_2026-10-31.csv"
+
+    def test_full_cover_replaces_whole_file(self, db, import_env,
+                                            paratera_xlsx_factory, capsys):
+        """新账单区段完整覆盖旧账单 → 整份替换: 消失的 key 被删, 向下修正也生效"""
+        old = paratera_xlsx_factory(
+            "paratera_2026-10-01_2026-10-31.csv",
+            [
+                make_paratera_row(model="GLM-5", desc="输入:1,000tokens", cost=0.5),
+                make_paratera_row(model="Kimi-K2.5", desc="输入:500tokens", cost=0.25),
+            ],
+        )
+        process_single_file_replace(db, old)
+
+        new = paratera_xlsx_factory(
+            "paratera_2026-10-01_2026-10-31.csv",
+            [make_paratera_row(model="GLM-5", desc="输入:400tokens", cost=0.2)],
+        )
+        res = process_single_file_replace(db, new)
+        out = capsys.readouterr().out
+        assert "整份替换旧账单 1 个: paratera_2026-10-01_2026-10-31.csv" in out
+        assert res["replaced"] == ["paratera_2026-10-01_2026-10-31.csv"]
+        assert res["merged"] == [] and res["kept"] == 0
+
+        rows, total = db.query()
+        assert total == 1                              # Kimi 行随旧账单消失
+        assert rows[0]["model"] == "GLM-5"
+        assert rows[0]["tokens"] == 400                # 向下修正生效
+
+    def test_partial_merge_idempotent(self, db, import_env, paratera_xlsx_factory):
+        """部分合并后同一文件连跑两次 → 幂等"""
+        old = paratera_xlsx_factory(
+            "paratera_2026-10-01_2026-10-31.csv",
+            [
+                make_paratera_row(model="GLM-5", desc="输入:1,000tokens",
+                                  bill_start="2026-10-01 00:00:00", cost=0.5),
+                make_paratera_row(model="GLM-5", desc="输入:2,000tokens",
+                                  bill_start="2026-10-31 00:00:00", cost=1.0),
+            ],
+        )
+        process_single_file_replace(db, old)
+
+        rows = [make_paratera_row(model="GLM-5", desc="输入:9,999tokens",
+                                  bill_start="2026-10-31 00:00:00", cost=9.9)]
+        first_path = paratera_xlsx_factory("paratera_2026-10-15_2026-10-31.csv", rows)
+        process_single_file_replace(db, first_path)
+        first = {(r["date"], r["model"]): (r["tokens"], round(r["cost"], 6))
+                 for r in db.query()[0]}
+
+        second_path = paratera_xlsx_factory("paratera_2026-10-15_2026-10-31.csv", rows)
+        process_single_file_replace(db, second_path)
+        second = {(r["date"], r["model"]): (r["tokens"], round(r["cost"], 6))
+                  for r in db.query()[0]}
+
+        assert first == second
+        assert first[("2026-10-01", "GLM-5")][0] == 1000
+        assert first[("2026-10-31", "GLM-5")][0] == 9999
 
     def test_disjoint_file_accumulates(self, db, import_env, paratera_xlsx_factory, capsys):
         """区段不重叠 → 不替换, 数据累加"""
@@ -287,8 +400,10 @@ class TestReplaceImport:
         res = process_single_file_replace(db, new, dry_run=True)
         out = capsys.readouterr().out
         assert "dry-run" in out
-        assert res["replaced"] == ["paratera_2026-08-01_2026-08-31.csv"]
-        assert res["deleted"] == 0 and res["written"] == 0
+        assert "部分重叠旧账单 1 个" in out
+        assert res["replaced"] == []
+        assert res["merged"] == ["paratera_2026-08-01_2026-08-31.csv"]
+        assert res["deleted"] == 0 and res["written"] == 0 and res["kept"] == 0
         assert db.query()[0][0]["tokens"] == 1000   # 未写入
         assert os.path.exists(new)                  # 未归档
 

@@ -106,13 +106,56 @@ class TestReplaceImportFlow:
         assert "未发现重叠账单, 数据累加" in out
         assert "导入完成: 处理 1 个文件 | 写入 1 条" in out
 
-        # 区段重叠的新账单 → 替换旧账单
+        # 区段仅部分重叠的新账单 → 逐 key 合并 (10-15 之前的旧数据保留)
         factory(os.path.join(input_dir, "paratera_2026-08-15_2026-08-31.csv"),
                 [make_paratera_row(desc="输入:9,999tokens", cost=9.9)])
         run_main(monkeypatch, "--no-open")
         out = capsys.readouterr().out
-        assert "替换旧账单 1 个: paratera_2026-08-01_2026-08-31.csv" in out
-        assert "替换旧账单 1 个" in out.split("=" * 20)[-1]  # 汇总
+        assert "部分重叠旧账单 1 个 (逐 key 合并): paratera_2026-08-01_2026-08-31.csv" in out
+        assert "合并部分重叠旧账单 1 个" in out.split("=" * 20)[-1]  # 汇总
+
+    def test_partial_lower_kept_reported(self, main_env, capsys, monkeypatch):
+        """部分重叠且新值更低 → 保留旧值, 终端与汇总都列出条数"""
+        (input_dir, _), factory, _ = main_env
+        factory(os.path.join(input_dir, "paratera_2026-10-01_2026-10-31.csv"),
+                [make_paratera_row(desc="输入:2,000tokens",
+                                   bill_start="2026-10-20 00:00:00", cost=1.0)])
+        run_main(monkeypatch, "--no-open")
+        capsys.readouterr()
+
+        factory(os.path.join(input_dir, "paratera_2026-10-15_2026-10-31.csv"),
+                [make_paratera_row(desc="输入:800tokens",
+                                   bill_start="2026-10-20 00:00:00", cost=0.4)])
+        run_main(monkeypatch, "--no-open")
+        out = capsys.readouterr().out
+        assert "[保留旧值] 1 条" in out
+        assert "保留旧值 1 条" in out.split("=" * 20)[-1]
+
+    def test_replace_lower_flag(self, main_env, capsys, monkeypatch):
+        """--replace-lower: 部分重叠也以新值为准"""
+        (input_dir, _), factory, out_dir = main_env
+        factory(os.path.join(input_dir, "paratera_2026-10-01_2026-10-31.csv"),
+                [make_paratera_row(desc="输入:2,000tokens",
+                                   bill_start="2026-10-20 00:00:00", cost=1.0)])
+        run_main(monkeypatch, "--no-open")
+        capsys.readouterr()
+
+        factory(os.path.join(input_dir, "paratera_2026-10-15_2026-10-31.csv"),
+                [make_paratera_row(desc="输入:800tokens",
+                                   bill_start="2026-10-20 00:00:00", cost=0.4)])
+        run_main(monkeypatch, "--no-open", "--replace-lower")
+        out = capsys.readouterr().out
+        assert "以新值为准 (--replace-lower)" in out
+        assert "保留旧值" not in out.split("=" * 20)[-1]
+        with open(os.path.join(str(out_dir), "report.html"), encoding="utf-8") as f:
+            assert '"tokens": 800' in f.read()
+
+    def test_replace_lower_ignored_with_legacy(self, main_env, capsys, monkeypatch):
+        (input_dir, _), factory, _ = main_env
+        factory(os.path.join(input_dir, "paratera_2026-08-01_2026-08-31.csv"),
+                [make_paratera_row()])
+        run_main(monkeypatch, "--no-open", "--legacy", "--replace-lower")
+        assert "--replace-lower 仅在默认替换流程生效" in capsys.readouterr().out
 
     def test_force_yes_ignored_without_legacy(self, main_env, capsys, monkeypatch):
         (input_dir, _), factory, _ = main_env

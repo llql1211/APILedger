@@ -129,6 +129,7 @@ class TestReplaceImportFlow:
         run_main(monkeypatch, "--no-open")
         out = capsys.readouterr().out
         assert "[保留旧值] 1 条" in out
+        assert "写入 0 条" in out.split("=" * 20)[-1]
         assert "保留旧值 1 条" in out.split("=" * 20)[-1]
 
     def test_replace_lower_flag(self, main_env, capsys, monkeypatch):

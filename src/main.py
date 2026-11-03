@@ -117,13 +117,13 @@ def run_import_replace(
 
     if not files:
         print("input/ 目录中没有待导入文件。")
-        return {"files": 0, "records": 0, "replaced": 0, "merged": 0,
-                "kept": 0, "errors": 0}
+        return {"files": 0, "records": 0, "written": 0, "replaced": 0,
+                "merged": 0, "kept": 0, "errors": 0}
 
     print(f"发现 {len(files)} 个待导入文件 (同平台日期重叠的旧账单将被替换/合并)\n")
 
-    stats = {"files": len(files), "records": 0, "replaced": 0, "merged": 0,
-             "kept": 0, "errors": 0}
+    stats = {"files": len(files), "records": 0, "written": 0, "replaced": 0,
+             "merged": 0, "kept": 0, "errors": 0}
 
     for fpath in files:
         fname = os.path.basename(fpath)
@@ -144,6 +144,7 @@ def run_import_replace(
             continue
 
         stats["records"] += res["records"]
+        stats["written"] += res["written"]
         stats["replaced"] += len(res["replaced"])
         stats["merged"] += len(res["merged"])
         stats["kept"] += res["kept"]
@@ -158,7 +159,9 @@ def run_import_replace(
 def _print_import_summary(stats: dict, dry_run: bool) -> None:
     """替换模式导入汇总"""
     print("=" * 50)
-    parts = [f"处理 {stats['files']} 个文件", f"写入 {stats['records']} 条"]
+    parts = [f"处理 {stats['files']} 个文件"]
+    # dry-run 没写库, 报解析量; 正常导入报真正写入的行数 (保留旧值的行不写)
+    parts.append(f"解析 {stats['records']} 条" if dry_run else f"写入 {stats['written']} 条")
     if stats["replaced"] > 0:
         parts.append(f"替换旧账单 {stats['replaced']} 个")
     if stats["merged"] > 0:

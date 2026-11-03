@@ -141,7 +141,8 @@ APILedger/
 │   ├── models.py               # 标准字段定义
 │   ├── presets.py              # 平台预设引擎 (加载/匹配/应用 presets/*.py)
 │   ├── report.py               # HTML 报告生成器 (数据提取 + 模板渲染)
-│   ├── report_template.html    # 报告 HTML 模板 (前端筛选/图表/表格)
+│   ├── report_template.html    # 报告 HTML 模板 (布局 / 样式 / 数据占位)
+│   ├── report.js               # 报告前端逻辑 (主题/图表/筛选/表格, 注入模板)
 │   ├── db.py                   # SQLite 数据库操作 (建表/UPSERT/替换删除/聚合查询)
 │   └── importer.py             # XLSX / CSV 文件扫描、列匹配、导入 (替换/两阶段)、归档
 ├── presets/                    # 平台导入预设 (每平台一个 .py 文件, 属于代码)

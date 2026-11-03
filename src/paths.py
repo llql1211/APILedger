@@ -30,3 +30,5 @@ CACHE_DIR = os.path.join(PROJECT_ROOT, ".cache")
 ECHARTS_PATH = os.path.join(CACHE_DIR, "echarts.min.js")
 
 TEMPLATE_PATH = os.path.join(SRC_DIR, "report_template.html")
+# 报告前端逻辑 (JS), 由 report.py 注入模板的 __REPORT_JS__ 占位符
+REPORT_JS_PATH = os.path.join(SRC_DIR, "report.js")

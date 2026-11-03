@@ -11,6 +11,8 @@
  *         5. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
  *         6. 各图表 tooltip 文案不含 undefined / NaN
  *         7. 空态 (无筛选结果 / 全零单价) 不抛异常, 且给出对应的空态提示
+ *         8. window.__reportTest 暴露的纯函数可直接调用且口径正确
+ *            (报告脚本已外置到 src/report.js, 钩子让这些函数不必整段脚本跑)
  *
  * 用法: pixi run check-report
  *       node tools/report_check/check.mjs <report.html 路径>   (默认 data/report.html)
@@ -296,6 +298,41 @@ for (const c of CASES) {
   } catch (err) {
     ok(false, `空态「${c.name}」抛出异常`, [String(err && err.message || err)]);
   }
+}
+
+// ═══════════════════════════════════════════
+// 4. 纯函数钩子: window.__reportTest
+// ═══════════════════════════════════════════
+console.log('\n── 纯函数钩子 ──');
+
+const hookEnv = makeEnv();
+const { __reportTest: T } = runReport(hookEnv, 'return { __reportTest: window.__reportTest };');
+
+ok(!!T, '报告脚本暴露 window.__reportTest');
+if (T) {
+  ok(T.bucketType('输入') === '输入' && T.bucketType('输入(缓存命中)') === '缓存输入'
+     && T.bucketType('输出') === '输出' && T.bucketIndex('输出') === 2,
+     'bucketType / bucketIndex 三桶归并正确');
+
+  const daily = T.aggregateByDate([
+    { bill_start: '2026-08-01 10:00:00', cost: 1 },
+    { bill_start: '2026-08-01 23:00:00', cost: 2 },
+    { bill_start: '2026-08-02 00:00:00', cost: 4 },
+  ], 'cost');
+  ok(daily.length === 2 && daily[0].period === '2026-08-01' && daily[0].total === 3,
+     'aggregateByDate 按日求和并升序', [`实际: ${JSON.stringify(daily)}`]);
+
+  const grouped = T.periodSum([
+    { bill_start: '2026-08-01', cost: 1 },
+    { bill_start: '2026-08-03', cost: 3 },
+  ], 'cost', '日');
+  ok(grouped.keys.join(',') === '2026-08-01,2026-08-02,2026-08-03'
+     && grouped.values.join(',') === '1,0,3',
+     'periodSum 补齐空缺时段 (无数据计 0)', [`实际: ${JSON.stringify(grouped)}`]);
+
+  ok(T.snapUnitPrice({ unit_price: 0 }).value === 0
+     && T.snapUnitPrice({ unit_price: 0 }).snapped === false,
+     'snapUnitPrice 零单价不吸附');
 }
 
 console.log(failed ? `\n结果: ${failed} 项 FAIL\n` : '\n结果: 全部通过\n');

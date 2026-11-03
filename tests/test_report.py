@@ -8,7 +8,8 @@ import pytest
 
 from db import Database
 from report import (
-    CHART_COLORS, CHART_COLORS_DARK, TEMPLATE_PATH, build_html, export_report, unsnapped_price_groups,
+    CHART_COLORS, CHART_COLORS_DARK, REPORT_JS_PATH, TEMPLATE_PATH,
+    build_html, export_report, unsnapped_price_groups,
 )
 
 
@@ -37,6 +38,26 @@ class TestBuildHtml:
 
     def test_template_file_exists(self):
         assert os.path.exists(TEMPLATE_PATH)
+
+    def test_report_js_injected(self, seeded_db):
+        """报告脚本外置到 src/report.js, 由 __REPORT_JS__ 注入, 产物仍是单文件"""
+        html = build_html(seeded_db)
+        assert "__REPORT_JS__" not in html
+        assert html.count("function renderTrend") == 1   # 只注入一次
+        assert html.count("window.__reportTest") == 1
+        assert "window.__reportTest" in html
+
+        with open(REPORT_JS_PATH, encoding="utf-8") as f:
+            assert "function renderTrend" in f.read()
+
+    def test_template_keeps_only_placeholders(self):
+        """模板不再内嵌图表/筛选逻辑, 只留 HTML/CSS 与数据占位"""
+        with open(TEMPLATE_PATH, encoding="utf-8") as f:
+            template = f.read()
+        assert template.count("__REPORT_JS__") == 1      # 出现两次会把脚本注入两遍
+        assert "__DATA_JSON__" in template
+        assert "function renderTrend" not in template
+        assert "function applyFilters" not in template
 
     def test_summary_cost_rounded(self, seeded_db):
         data = json.loads(_extract_data(build_html(seeded_db)))

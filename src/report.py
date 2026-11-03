@@ -8,6 +8,8 @@ APILedger - HTML 报告生成器
 
 生成单个 .html 文件，用浏览器打开，无需服务器。
 数据以 JSON 内嵌在页面中，所有聚合计算在前端完成。
+模板 (report_template.html) 只放 HTML/CSS 与数据占位, 前端逻辑在 report.js,
+生成时注入 __REPORT_JS__ 占位符, 产物仍是单文件。
 """
 
 import json
@@ -16,7 +18,7 @@ import urllib.request
 from typing import Any, Dict
 
 from db import Database
-from paths import CACHE_DIR, DATA_DIR, ECHARTS_PATH, TEMPLATE_PATH
+from paths import CACHE_DIR, DATA_DIR, ECHARTS_PATH, REPORT_JS_PATH, TEMPLATE_PATH
 
 # 报告属于用户数据, 与 input/archive/数据库同放 data/, 固定文件名, 重新生成即覆盖
 REPORT_FILENAME = "report.html"
@@ -279,6 +281,12 @@ def _echarts_script_tag() -> str:
 # 报告生成
 # ═══════════════════════════════════════════════════
 
+def _load_report_js() -> str:
+    """读取报告前端逻辑 (src/report.js), 用于替换模板的 __REPORT_JS__ 占位符"""
+    with open(REPORT_JS_PATH, "r", encoding="utf-8") as f:
+        return f.read()
+
+
 def build_html(db: Database) -> str:
     """生成完整 HTML 报告字符串"""
     data = _build_report_data(db)
@@ -286,6 +294,8 @@ def build_html(db: Database) -> str:
 
     with open(TEMPLATE_PATH, "r", encoding="utf-8") as f:
         html = f.read()
+    # 先注入外置 JS, 再替换其余占位符 (JS 内不再有占位符, 顺序仅防误替换)
+    html = html.replace("__REPORT_JS__", _load_report_js())
     html = html.replace("__DATA_JSON__", json.dumps(data, ensure_ascii=False))
     html = html.replace("__CHART_COLORS__", json.dumps(CHART_COLORS, ensure_ascii=False))
     html = html.replace("__CHART_COLORS_DARK__", json.dumps(CHART_COLORS_DARK, ensure_ascii=False))

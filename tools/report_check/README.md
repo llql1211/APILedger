@@ -2,8 +2,9 @@
 
 ## 用途
 
-报告 `data/report.html` 里的图表逻辑（聚合口径、单价吸附、tooltip 文案、空态）全在前端 JS，
-pytest 只能断言"HTML 里有这个 id"，真实逻辑过去只能靠打开浏览器肉眼核对。
+报告 `data/report.html` 里的图表逻辑（聚合口径、单价吸附、tooltip 文案、空态）全在前端 JS
+（源码在 `src/report.js`，生成报告时注入模板），pytest 只能断言"HTML 里有这个 id"，
+真实逻辑过去只能靠打开浏览器肉眼核对。
 本工具在 node 里用最小桩件跑一遍报告内嵌脚本，把这部分变成可重复的检查。
 
 ## 运行
@@ -36,6 +37,9 @@ node tools/report_check/check.mjs data/report.html
 5. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
 6. 各图表 tooltip 文案不含 `undefined` / `NaN`
 7. 空态（筛选无结果 / 记录全无单价）不抛异常，且给出对应空态提示
+8. `window.__reportTest` 暴露的纯函数（`bucketType` / `aggregateByDate` / `periodSum` /
+   `snapUnitPrice` 等）可直接调用且口径正确 —— 报告脚本已外置到 `src/report.js`，
+   后续单测可直接用这个钩子，不必整段脚本跑
 
 ## 限制
 

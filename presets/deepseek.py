@@ -119,6 +119,11 @@ PRICING = {
             {"until": "2099-12-31", "input_hit": 0.02, "input_miss": 1.00, "output": 2.00},
         ],
     },
+    "DeepSeek-V4.1-Flash-1017": {
+        "history": [
+            {"until": "2099-12-31", "input_hit": 0.04, "input_miss": 2.00, "output": 8.00},
+        ],
+    },
 }
 
 

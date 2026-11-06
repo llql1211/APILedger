@@ -33,12 +33,15 @@ node tools/report_check/check.mjs data/report.html
 3. 切到暗色后四图用暗色主题重建（主题在 `init` 时绑定，必须销毁重建）、主题选择落到
    `<html data-theme>` 并写进 `localStorage`；均价曲线改用暗色系列配色、图例文字色不写死、
    option 里不残留浅色硬编码
-4. 均价曲线每个点都落在当日该模型原始单价范围内（±5% 吸附容差）—— 均价口径错了会在这里暴露
-5. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
-6. 各图表 tooltip 文案不含 `undefined` / `NaN`
-7. 空态（筛选无结果 / 记录全无单价）不抛异常，且给出对应空态提示
-8. `window.__reportTest` 暴露的纯函数（`bucketType` / `aggregateByDate` / `periodSum` /
-   `snapUnitPrice` 等）可直接调用且口径正确 —— 报告脚本已外置到 `src/report.js`，
+4. 趋势图费用为柱状、Tokens 为曲线；存在按次计费的网页搜索/抓取记录时，多一条独立的
+   次数曲线（第三 Y 轴），且费用柱合计仍包含搜索/抓取费用、Tokens 合计不混入调用次数
+5. 均价曲线每个点都落在当日该模型原始单价范围内（±5% 吸附容差），且不混入按次计费行 ——
+   均价口径错了会在这里暴露
+6. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
+7. 各图表 tooltip 文案不含 `undefined` / `NaN`
+8. 空态（筛选无结果 / 记录全无单价）不抛异常，且给出对应空态提示
+9. `window.__reportTest` 暴露的纯函数（`bucketType` / `aggregateByDate` / `periodSum` /
+   `snapUnitPrice` / `isCallRow` 等）可直接调用且口径正确 —— 报告脚本已外置到 `src/report.js`，
    后续单测可直接用这个钩子，不必整段脚本跑
 
 ## 限制

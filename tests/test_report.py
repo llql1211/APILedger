@@ -29,6 +29,23 @@ def seeded_db(tmp_path):
     db.close()
 
 
+@pytest.fixture
+def call_db(tmp_path):
+    """含按次计费 (网页搜索) 的库: tokens 列是次数, 不能混入总 Tokens"""
+    db = Database(str(tmp_path / "report_call.db"))
+    db.connect()
+    db.upsert_batch([
+        {"bill_start": "2026-11-02", "platform": "DeepSeek", "project": "dsh",
+         "model": "DeepSeek-V4.1-Flash", "type": "输入", "tokens": 1000,
+         "cost": 10.0, "unit_price": 0.0, "source_file": "a.csv"},
+        {"bill_start": "2026-11-02", "platform": "DeepSeek", "project": "dsh",
+         "model": "server-tool-search", "type": "网页搜索", "tokens": 2,
+         "cost": 0.01, "unit_price": 0.005, "unit": "call", "source_file": "a.csv"},
+    ])
+    yield db
+    db.close()
+
+
 class TestBuildHtml:
     def test_placeholders_replaced(self, seeded_db):
         html = build_html(seeded_db)
@@ -73,7 +90,21 @@ class TestBuildHtml:
         assert by_model["GLM-5"]["project"] == "vscode"
         assert by_model["GLM-5"]["tokens"] == 1000
         assert by_model["GLM-5"]["source_file"] == "a.csv"
+        assert by_model["GLM-5"]["unit"] == "token"
         assert by_model["DeepSeek-V3"]["cost"] == pytest.approx(1.41060000001)
+
+    def test_call_rows_excluded_from_token_summary(self, call_db):
+        data = json.loads(_extract_data(build_html(call_db)))
+        assert data["summary"]["record_count"] == 2
+        assert data["summary"]["total_tokens"] == 1000      # 不含搜索的 2 次
+        assert data["summary"]["total_cost"] == pytest.approx(10.01)  # 含搜索费用
+        assert data["summary"]["model_count"] == 1          # server-tool-search 不计数
+
+        by_type = {r["type"]: r for r in data["records"]}
+        call = by_type["网页搜索"]
+        assert call["unit"] == "call"
+        assert call["tokens"] == 2
+        assert call["unit_price"] == pytest.approx(0.005)
 
     def test_cost_formatting_capped_at_4_decimals(self, seeded_db):
         """金额展示使用 fmtCost (4 位小数) / fmtCost2 (2 位小数), 不出现原始 {c} 占位"""
@@ -211,6 +242,13 @@ class TestUnsnappedPrices:
         # 零单价行不展示单价, 不参与提示
         self._patch(monkeypatch, {"GLM-5": {"Paratera": {"input_miss": 3.0}}})
         rows = [{"date": "2026-08-03", "model": "GLM-5", "type": "输入", "unit_price": 0.0}]
+        assert unsnapped_price_groups(_FakeDb(rows)) == []
+
+    def test_call_rows_ignored(self, monkeypatch):
+        # 按次计费行是元/次, 没有 1M tokens 官方价可比较
+        self._patch(monkeypatch, {"server-tool-search": {"DeepSeek": {"input_miss": 0.005}}})
+        rows = [{"date": "2026-11-02", "model": "server-tool-search",
+                 "type": "网页搜索", "unit_price": 0.005, "unit": "call"}]
         assert unsnapped_price_groups(_FakeDb(rows)) == []
 
     def test_no_pricing_returns_empty(self, monkeypatch):

@@ -7,11 +7,12 @@
  *         1. 四个图表容器都拿到了 ECharts option (脚本没崩、没改名)
  *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里四图同主题
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
- *         4. 均价曲线每个点都落在当日该模型原始单价范围 (含 5% 吸附容差) 内
- *         5. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
- *         6. 各图表 tooltip 文案不含 undefined / NaN
- *         7. 空态 (无筛选结果 / 全零单价) 不抛异常, 且给出对应的空态提示
- *         8. window.__reportTest 暴露的纯函数可直接调用且口径正确
+ *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"搜索/抓取"次数曲线
+ *         5. 均价曲线每个点都落在当日该模型原始单价范围 (含 5% 吸附容差) 内, 且不含按次计费行
+ *         6. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
+ *         7. 各图表 tooltip 文案不含 undefined / NaN
+ *         8. 空态 (无筛选结果 / 全零单价) 不抛异常, 且给出对应的空态提示
+ *         9. window.__reportTest 暴露的纯函数可直接调用且口径正确
  *            (报告脚本已外置到 src/report.js, 钩子让这些函数不必整段脚本跑)
  *
  * 用法: pixi run check-report
@@ -147,6 +148,50 @@ if (!ROWS.length) {
   ok(lightLabels.length > 0 && lightLabels.every(c => c === PALETTE.light.label),
      '浅色下数值标注沿用默认色 (加暗色不该改动浅色观感)', [`实际: ${lightLabels.join(', ')}`]);
 
+  // ── 趋势图: 费用柱 + Tokens 曲线 (+ 有按次计费行时的搜索/抓取次数曲线) ──
+  const trendOpt = env.options['chart-trend'];
+  if (!trendOpt) {
+    ok(false, '趋势图未渲染, 无法校验序列类型');
+  } else {
+    const byName = n => (trendOpt.series || []).find(s => s.name === n);
+    const costS = byName('费用'), tokenS = byName('Tokens');
+    ok(!!(costS && costS.type === 'bar'), '趋势图费用为柱状图', [`实际: ${costS && costS.type}`]);
+    ok(!!(tokenS && tokenS.type === 'line'), '趋势图 Tokens 为曲线', [`实际: ${tokenS && tokenS.type}`]);
+
+    const sum = a => (a || []).reduce((s, v) => s + Number(v || 0), 0);
+    const expectCost = ROWS.reduce((s, r) => s + Number(r.cost || 0), 0);
+    const expectTokens = ROWS.filter(r => r.unit !== 'call')
+      .reduce((s, r) => s + Number(r.tokens || 0), 0);
+    ok(Math.abs(sum(costS.data) - expectCost) < 0.01,
+       '趋势图费用柱合计 = 全部记录费用 (含搜索/抓取)',
+       [`实际 ${sum(costS.data)} / 期望 ${expectCost}`]);
+    ok(sum(tokenS.data) === expectTokens,
+       '趋势图 Tokens 曲线合计 = token 计量行 (不含搜索/抓取次数)',
+       [`实际 ${sum(tokenS.data)} / 期望 ${expectTokens}`]);
+
+    const callRows = ROWS.filter(r => r.unit === 'call');
+    const callS = byName('搜索/抓取');
+    if (callRows.length) {
+      const expectCalls = callRows.reduce((s, r) => s + Number(r.tokens || 0), 0);
+      ok(!!(callS && callS.type === 'line' && callS.yAxisIndex === 2),
+         '有搜索/抓取记录时, 趋势图含独立次数曲线 (第三 Y 轴)',
+         [`实际: ${JSON.stringify(callS && { type: callS.type, yAxisIndex: callS.yAxisIndex })}`]);
+      ok(!!callS && sum(callS.data) === expectCalls,
+         '搜索/抓取曲线合计 = 调用次数', [`实际 ${callS && sum(callS.data)} / 期望 ${expectCalls}`]);
+      ok((trendOpt.yAxis || []).length === 3, '趋势图有三个 Y 轴 (费用 / Tokens / 次数)');
+    } else {
+      ok(!callS, '无搜索/抓取记录时不添加空的次数曲线');
+    }
+
+    // 其他图表不应混入按次计费行: 至少模型对比的类目里不出现纯工具模型
+    const callOnlyModels = new Set(
+      callRows.map(r => r.model).filter(m => !ROWS.some(x => x.unit !== 'call' && x.model === m))
+    );
+    const modelCats = ((env.options['chart-model'] || {}).yAxis || {}).data || [];
+    const leakedModels = modelCats.filter(m => callOnlyModels.has(m));
+    ok(leakedModels.length === 0, '模型对比图不包含按次计费的搜索/抓取模型', leakedModels);
+  }
+
   // ── 均价曲线: 每个点必须是当日该模型原始单价的加权平均 (吸附只在 ±5% 内偏移) ──
   const priceOpt = env.options['chart-price'];
   if (!priceOpt) {
@@ -160,6 +205,7 @@ if (!ROWS.length) {
       return ROWS.filter(r =>
         String(r.bill_start).slice(0, 10) === date &&
         (r.model || '(空)') === mdl &&
+        r.unit !== 'call' &&
         (!pf || (r.platform || '') === pf) &&
         Number(r.unit_price) > 0);
     };
@@ -237,7 +283,7 @@ if (!ROWS.length) {
 console.log('\n── 暗色主题 ──');
 
 // 浅色系列色不应出现在暗色 option 里 (漏改一处 = 暗色下某条线/某个标签糊在深底上)
-const LIGHT_ONLY = ['#ffffff', '#1a1a1a', '#1f538d', '#2fa572', '#c0392b'];
+const LIGHT_ONLY = ['#ffffff', '#1a1a1a', '#1f538d', '#2fa572', '#c0392b', '#8e44ad'];
 const darkEnv = makeEnv();
 const darkRun = runReport(darkEnv,
   'filtered = ROWS; toggleTheme(); return { ROWS, CHART_COLORS, CHART_COLORS_DARK, PALETTE };');
@@ -333,6 +379,13 @@ if (T) {
   ok(T.snapUnitPrice({ unit_price: 0 }).value === 0
      && T.snapUnitPrice({ unit_price: 0 }).snapped === false,
      'snapUnitPrice 零单价不吸附');
+
+  ok(T.isCallRow({ unit: 'call' }) === true && T.isCallRow({ unit: 'token' }) === false,
+     'isCallRow 按 unit 识别按次计费行');
+  const callSnap = T.snapUnitPrice({ unit: 'call', unit_price: 0.005 });
+  ok(callSnap.value === 0.005 && callSnap.snapped === true,
+     'snapUnitPrice 对按次计费行不按 1M 单价吸附',
+     [`实际: ${JSON.stringify(callSnap)}`]);
 }
 
 console.log(failed ? `\n结果: ${failed} 项 FAIL\n` : '\n结果: 全部通过\n');

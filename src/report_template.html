@@ -144,7 +144,7 @@
   <!-- 图表 (全部由前端按当前筛选实时计算) -->
   <div class="chart-grid">
     <div class="chart-box wide">
-      <h3>使用趋势 <span class="hint">(费用 / Tokens 双轴)</span></h3>
+      <h3>使用趋势 <span class="hint">(费用柱状 / Tokens 与搜索·抓取次数曲线)</span></h3>
       <div class="chart-tabs" id="tabs-gran">
         <button data-g="日" class="active">日</button>
         <button data-g="周">周</button>
@@ -188,7 +188,7 @@
           <input type="checkbox" id="f-unsnapped"> 只看未吸附
         </label>
       </span>
-      <span style="font-size:11px;">单价标 <span class="unsnap">*</span> = 未匹配预设官方价 (悬停查看原因)</span>
+      <span style="font-size:11px;">单价标 <span class="unsnap">*</span> = 未匹配预设官方价 (悬停查看原因)；按次计费的网页搜索/抓取在“Tokens / 次数”列显示次数，单价列显示“-”</span>
       <div class="pagination">
         <button onclick="changePage(-1)" id="btn-prev">‹ 上一页</button>
         <span id="page-info">1 / 1</span>
@@ -203,7 +203,7 @@
           <th data-k="project">项目</th>
           <th data-k="model">模型</th>
           <th data-k="type">类型</th>
-          <th data-k="tokens" class="num">Tokens</th>
+          <th data-k="tokens" class="num">Tokens / 次数</th>
           <th data-k="cost" class="num">金额(¥)</th>
           <th data-k="unit_price" class="num">单价(¥/百万)</th>
           <th data-k="source_file">来源文件</th>

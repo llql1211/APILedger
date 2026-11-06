@@ -21,14 +21,14 @@
 const PALETTE = {
   light: {
     canvas: '#ffffff', series: CHART_COLORS,
-    cost: '#1f538d', tokens: '#2fa572', avgLine: '#c0392b',
+    cost: '#1f538d', tokens: '#2fa572', avgLine: '#c0392b', call: '#8e44ad',
     bucket: { '缓存输入': '#16a085', '输入': '#1f538d', '输出': '#e8a838' },
     warn: '#e8a838', note: '#6b7280', tipMuted: '#d1d5db',
     label: 'inherit',          // 图内数值标注: 浅色沿用 ECharts 默认色, 观感不变
   },
   dark: {
     canvas: '#1b1f27', series: CHART_COLORS_DARK,
-    cost: '#7fb3e0', tokens: '#3fbf8a', avgLine: '#e5736a',
+    cost: '#7fb3e0', tokens: '#3fbf8a', avgLine: '#e5736a', call: '#b07fd8',
     bucket: { '缓存输入': '#2ec4a6', '输入': '#7fb3e0', '输出': '#f0b445' },
     warn: '#f0b445', note: '#9ca3af', tipMuted: '#9ca3af',
     label: '#e5e7eb',          // 暗色必须显式给浅色: 默认色是深灰, 压在深底上看不见
@@ -119,6 +119,9 @@ function fmtTokensM(v) { return (Number(v) / 1e6).toLocaleString('zh-CN', { mini
 // 表格之外的 tokens 展示统一用 M; 费用保留 4 位 (表格内明细用)
 function fmtMetric(v, metric) { return metric === 'cost' ? fmtCost(v) : fmtTokensM(v); }
 
+// 按次计量行 (网页搜索 / 网页抓取): tokens 列是调用次数, unit_price 是元/次
+function isCallRow(row) { return !!row && row.unit === 'call'; }
+
 // 数轴美观刻度: interval 取 1/2/5×10^n 且 ≥ v/steps, max 为 interval 的整数倍且 ≥ v。
 // 上限贴近最长条的值, 刻度尽量为整数 (如 v=45.2 → interval 10, max 50)
 function niceAxis(v, steps = 9) {
@@ -174,6 +177,8 @@ function officialPrice(model, platform, dateStr) {
 // 单行单价吸附: 按行类型选对应官方价 (缓存输入→hit, 输出→output, 其余→miss)
 // 返回 { value, snapped, hint }; 未吸附时 hint 说明原因, 展示层标 * 提示
 function snapUnitPrice(row) {
+  // 按次计费行没有 1M tokens 单价, 不参与吸附
+  if (isCallRow(row)) return { value: Number(row.unit_price || 0), snapped: true, hint: '' };
   const v = Number(row.unit_price || 0);
   if (!v) return { value: v, snapped: false, hint: '' };
   const prices = officialPrice(row.model, row.platform, String(row.bill_start).slice(0, 10));
@@ -189,6 +194,7 @@ function snapUnitPrice(row) {
 // 明细表单价单元格: 2 位小数; 吸附到预设价且预设价多于 2 位小数时按预设精度原样显示;
 // 未吸附追加 * (悬停显示原因)
 function priceCell(row) {
+  if (isCallRow(row)) return '-';   // 按次计费: 不显示 1M tokens 单价
   if (!row.unit_price) return '-';
   const sp = snapUnitPrice(row);
   if (!sp.snapped)
@@ -244,7 +250,10 @@ function aggregateByDate(rows, valueKey) {
 function typeStackGroups(rowsArg) {
   const map = new Map();  // label -> { label, tokens: Map, cost: Map, tokenTotal, costTotal, priceCost, priceSeq }
   // 按日期升序: 单价序列要按时间先后记录各档价格 (恒定一档 / 调价多档)
-  const rows = [...(rowsArg || filtered)].sort((a, b) => String(a.bill_start).localeCompare(String(b.bill_start)));
+  // 网页搜索/抓取按次计费, 没有 1M tokens 口径 → 不进入构成对比
+  const rows = [...(rowsArg || filtered)]
+    .filter(r => !isCallRow(r))
+    .sort((a, b) => String(a.bill_start).localeCompare(String(b.bill_start)));
   for (const r of rows) {
     const label = r.platform ? `${r.platform} · ${r.model || '(空)'}` : (r.model || '(空)');
     let g = map.get(label);
@@ -341,8 +350,9 @@ function getChart(id, el) {
 // ═══════════════════════════════════════════
 function renderSummary() {
   const totalCost = filtered.reduce((s, r) => s + Number(r.cost || 0), 0);
-  const totalTokens = filtered.reduce((s, r) => s + Number(r.tokens || 0), 0);
-  const models = new Set(filtered.map(r => r.model).filter(Boolean));
+  // 总 Tokens 只含 token 计量行; 网页搜索/抓取行的 tokens 列是调用次数
+  const totalTokens = filtered.reduce((s, r) => s + (isCallRow(r) ? 0 : Number(r.tokens || 0)), 0);
+  const models = new Set(filtered.filter(r => !isCallRow(r)).map(r => r.model).filter(Boolean));
   const platforms = new Set(filtered.map(r => r.platform).filter(Boolean));
   const dates = filtered.map(r => String(r.bill_start).slice(0, 10)).filter(Boolean).sort();
 
@@ -359,7 +369,7 @@ function renderSummary() {
 }
 
 // ═══════════════════════════════════════════
-// 趋势图: 费用 + Tokens 双轴折线 (日/周/月)
+// 趋势图: 费用柱 + Tokens 曲线 + 网页搜索/抓取次数曲线 (日/周/月)
 // ═══════════════════════════════════════════
 function renderTrend() {
   const el = document.getElementById('chart-trend');
@@ -367,14 +377,54 @@ function renderTrend() {
   const chart = getChart('trend', el);
   if (!chart) return;
 
+  // 费用含全部行 (网页搜索/抓取也是真实支出); Tokens 与次数分别只统计各自计量行
+  const tokenRows = filtered.filter(r => !isCallRow(r));
+  const callRows = filtered.filter(isCallRow);
   const cost = periodSum(filtered, 'cost', trendGran);
-  const tokens = periodSum(filtered, 'tokens', trendGran);
-  const keys = cost.keys.length >= tokens.keys.length ? cost.keys : tokens.keys;
-  const costMap = new Map(cost.keys.map((k, i) => [k, cost.values[i]]));
-  const tokenMap = new Map(tokens.keys.map((k, i) => [k, tokens.values[i]]));
+  const tokens = periodSum(tokenRows, 'tokens', trendGran);
+  const calls = periodSum(callRows, 'tokens', trendGran);
+
+  // 三个序列的周期并集 (某个序列在周期内无数据时补 0)
+  const keys = [...new Set([...cost.keys, ...tokens.keys, ...calls.keys])].sort();
+  const toMap = s => new Map(s.keys.map((k, i) => [k, s.values[i]]));
+  const costMap = toMap(cost), tokenMap = toMap(tokens), callMap = toMap(calls);
   const costVals = keys.map(k => costMap.get(k) || 0);
   const tokenVals = keys.map(k => tokenMap.get(k) || 0);
+  // 次数曲线不用 0 填满无调用时段: 否则折线会在单点前后拉出巨大尖峰
+  const callVals = keys.map(k => callMap.has(k) ? callMap.get(k) : null);
+  const hasCalls = callRows.length > 0;
   const avg = costVals.length ? costVals.reduce((a, b) => a + b, 0) / costVals.length : 0;
+
+  const series = [
+    {
+      name: '费用', type: 'bar', data: costVals, barMaxWidth: 28,
+      itemStyle: { color: P.cost, borderRadius: [4, 4, 0, 0] },
+      markLine: avg ? { data: [{ yAxis: avg }], silent: true, symbol: 'none',
+        lineStyle: { type: 'dashed', color: P.avgLine }, label: { formatter: '均值' } } : undefined,
+    },
+    {
+      name: 'Tokens', type: 'line', yAxisIndex: 1, data: tokenVals, smooth: true,
+      itemStyle: { color: P.tokens }, areaStyle: { opacity: 0.08 },
+    },
+  ];
+  const yAxis = [
+    { type: 'value', name: '费用(¥)', axisLabel: { fontSize: 10 } },
+    { type: 'value', name: 'Tokens(M)', splitLine: { show: false },
+      axisLabel: { fontSize: 10, formatter: v => (v / 1e6).toLocaleString('zh-CN', { maximumFractionDigits: 3 }) } },
+  ];
+  if (hasCalls) {
+    series.push({
+      name: '搜索/抓取', type: 'line', yAxisIndex: 2, data: callVals,
+      connectNulls: true, smooth: true, symbol: 'circle', symbolSize: 9, clip: false,
+      lineStyle: { width: 2, color: P.call },
+      itemStyle: { color: P.call },
+    });
+    yAxis.push({
+      type: 'value', name: '次数', position: 'right', offset: 58,
+      minInterval: 1, splitLine: { show: false },
+      axisLabel: { fontSize: 10, formatter: v => Number(v).toLocaleString('zh-CN') },
+    });
+  }
 
   chart.setOption({
     tooltip: {
@@ -382,32 +432,20 @@ function renderTrend() {
       formatter: params => {
         let s = params[0].axisValue;
         for (const p of params) {
-          const v = p.seriesName === '费用' ? fmtCost(p.value) : fmtTokensM(p.value);
+          if (p.value == null) continue;
+          const v = p.seriesName === '费用' ? fmtCost(p.value)
+                  : p.seriesName === '搜索/抓取' ? fmtNum(p.value) + ' 次'
+                  : fmtTokensM(p.value);
           s += '<br>' + p.marker + ' ' + p.seriesName + ': ' + v;
         }
         return s;
       },
     },
-    legend: { top: 0, right: 10 },
-    grid: { left: 70, right: 70, top: 34, bottom: 40 },
+    legend: { top: 6, left: 'center' },
+    grid: { left: 70, right: hasCalls ? 118 : 70, top: 55, bottom: 40 },
     xAxis: { type: 'category', data: keys, axisLabel: { rotate: 45, fontSize: 10 } },
-    yAxis: [
-      { type: 'value', name: '费用(¥)', axisLabel: { fontSize: 10 } },
-      { type: 'value', name: 'Tokens(M)', splitLine: { show: false },
-        axisLabel: { fontSize: 10, formatter: v => (v / 1e6).toLocaleString('zh-CN', { maximumFractionDigits: 3 }) } },
-    ],
-    series: [
-      {
-        name: '费用', type: 'line', data: costVals, smooth: true,
-        itemStyle: { color: P.cost }, areaStyle: { opacity: 0.08 },
-        markLine: avg ? { data: [{ yAxis: avg }], silent: true, symbol: 'none',
-          lineStyle: { type: 'dashed', color: P.avgLine }, label: { formatter: '均值' } } : undefined,
-      },
-      {
-        name: 'Tokens', type: 'line', yAxisIndex: 1, data: tokenVals, smooth: true,
-        itemStyle: { color: P.tokens }, areaStyle: { opacity: 0.08 },
-      },
-    ],
+    yAxis,
+    series,
   }, true);
 }
 
@@ -416,11 +454,14 @@ function renderTrend() {
 function renderModelBar() {
   const el = document.getElementById('chart-model');
   if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
+  // 网页搜索/抓取按次计费, 不参与模型构成对比
+  const tokenRows = filtered.filter(r => !isCallRow(r));
+  if (!tokenRows.length) { showEmpty(el, '当前筛选无 Tokens 数据'); return; }
   const chart = getChart('model', el);
   if (!chart) return;
   // 每模型聚合 tokens + cost, 按 Token 总量降序
   const map = new Map();
-  for (const r of filtered) {
+  for (const r of tokenRows) {
     const k = r.model || '(空)';
     const g = map.get(k) || { tokens: 0, cost: 0 };
     g.tokens += Number(r.tokens || 0);
@@ -564,10 +605,13 @@ function renderStack() {
 function renderAvgPrice() {
   const el = document.getElementById('chart-price');
   if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
+  // 网页搜索/抓取是元/次, 与元/1M tokens 不同口径 → 不参与均价图
+  const tokenRows = filtered.filter(r => !isCallRow(r));
+  if (!tokenRows.length) { showEmpty(el, '当前筛选无 Tokens 数据'); return; }
 
   // 模型 → 平台集合: 仅当该模型出现多个平台时才在标签上带平台前缀
   const platforms = new Map();
-  for (const r of filtered) {
+  for (const r of tokenRows) {
     const m = r.model || '(空)';
     if (!platforms.has(m)) platforms.set(m, new Set());
     platforms.get(m).add(r.platform || '');
@@ -579,7 +623,7 @@ function renderAvgPrice() {
 
   const dates = new Set();
   const seriesMap = new Map();   // label -> Map(日期 -> {num, den, buckets})
-  for (const r of filtered) {
+  for (const r of tokenRows) {
     const tokens = Number(r.tokens || 0);
     const d = String(r.bill_start).slice(0, 10);
     const price = snapUnitPrice(r).value;
@@ -738,7 +782,7 @@ function renderTable() {
   const rowsAll = sortedRows();
   // 只看未吸附: 与 * 标记同口径 (有单价且未匹配预设官方价), 仅作用于明细表
   const rows = onlyUnsnapped
-    ? rowsAll.filter(r => r.unit_price && !snapUnitPrice(r).snapped)
+    ? rowsAll.filter(r => !isCallRow(r) && r.unit_price && !snapUnitPrice(r).snapped)
     : rowsAll;
   const totalPages = pageSize === Infinity ? 1 : Math.max(1, Math.ceil(rows.length / pageSize));
   page = Math.max(1, Math.min(page, totalPages));
@@ -766,7 +810,7 @@ function renderTable() {
       <td>${r.project}</td>
       <td>${r.model}</td>
       <td>${r.type}</td>
-      <td class="num">${fmtNum(r.tokens)}</td>
+      <td class="num">${fmtNum(r.tokens)}${isCallRow(r) ? ' 次' : ''}</td>
       <td class="num">${fmtCost(r.cost)}</td>
       <td class="num">${priceCell(r)}</td>
       <td class="muted-cell">${String(r.source_file || '').split(',').map(s => s.trim()).filter(Boolean).join(' ')}</td>`;
@@ -919,7 +963,7 @@ applyPreset('1m');  // 初始默认区间: 近1月
 // 供 tools/report_check 或后续单测直接取用, 避免只能整段脚本跑。
 if (typeof window !== 'undefined') {
   window.__reportTest = {
-    bucketIndex, bucketType, snapUnitPrice, officialPrice,
+    bucketIndex, bucketType, snapUnitPrice, officialPrice, isCallRow,
     groupSum, aggregateByDate, periodKey, periodSum, typeStackGroups,
     niceAxis, fmtRateSeq, priceCell,
     fmtNum, fmtCost, fmtCost2, fmtTokensM, fmtMetric,

@@ -79,6 +79,8 @@ SKIP_TYPES = set()
 # 后计算的可以引用先计算的结果。只支持 + - * / ( ) 和字段名。
 # 注意：unit_price 统一按【元/百万tokens】存储；cost 按【元】存储。
 # 若账单的单价单位不同，需要在这里换算。
+# 按次计费的行（unit="call"）不走 COMPUTED，需在 parse_row 里自行算好 cost 与
+# unit_price（元/次），否则会被按 tokens 错误换算。
 COMPUTED = {
     # 例：账单只有每 token 单价，没有金额 → 计算金额
     # "cost":       "unit_price * tokens",
@@ -124,6 +126,14 @@ MODEL_MAP = {
 #         return None
 #     mapped_row["type"] = TYPE_MAP.get(type_raw, type_raw)
 #     mapped_row["tokens"] = int(m.group(2).replace(",", ""))
+#     return mapped_row
+#
+# 按次计费（如网页搜索/抓取）示例：amount 是次数、price 是元/次
+#     mapped_row["type"] = "网页搜索"
+#     mapped_row["unit"] = "call"           # 标记按次计量
+#     mapped_row["tokens"] = int(raw_row["amount"])
+#     mapped_row["cost"] = float(raw_row["price"]) * mapped_row["tokens"]
+#     mapped_row["unit_price"] = float(raw_row["price"])  # 元/次
 #     return mapped_row
 
 

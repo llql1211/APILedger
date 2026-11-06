@@ -10,7 +10,10 @@
   - 账单日期: 新版取 start_time_iso 的日期部分 (ISO 8601, 带 +08:00)，
     按账单所在时区的自然日聚合; 旧版 utc_date 是 yyyymmdd (如 20260621)，需转 ISO
   - name 是新版的计费项名: token 行与 model 同值, 工具调用行是工具名
-    (如 server-tool-search), 当前只用于跳过非 token 行
+    (如 server-tool-search / server-tool-fetch)
+  - 网页搜索/抓取行: type=function_call, price 是每次请求单价, amount 是调用次数
+    (并非 tokens), 按次计费导入 (unit=call), 类型显示为 网页搜索 / 网页抓取
+    (官方价 5 元 / 1000 次 = 0.005 元/次, 以账单 price 为准)
   - price 是每 token 单价 (如 0.00000002)，非金额
   - amount 是 token 数 (工具调用行是调用次数)
   - type 是英文 (input_cache_hit_tokens 等)，需翻译
@@ -42,8 +45,8 @@ COLUMN_MAPPING = {
 # 固定值填充
 DEFAULTS = {"platform": "DeepSeek"}
 
-# type 翻译: 原始值 → 标准中文
-# 标准 type 仅三种: 输入 / 输出 / 缓存输入
+# type 翻译: token 计费项 → 标准中文
+# (网页搜索/抓取由 parse_row 按工具名直接写入类型, 不走这张表)
 TYPE_MAP = {
     "input_cache_hit_tokens":  "缓存输入",
     "input_cache_miss_tokens": "输入",
@@ -52,9 +55,17 @@ TYPE_MAP = {
 
 # 跳过的非 token 计费行 (不导入, 见 parse_row):
 #   request_count  调用量, 无单价
-#   function_call  工具调用 (search/fetch 等), amount 是调用次数不是 tokens
-# 以后要统计工具调用费用, 需在数据模型里加"次数/按次单价"维度再放开这里
-SKIP_TYPES = {"request_count", "function_call"}
+# function_call (网页搜索/抓取) 不再跳过: 按次计费导入, 类型见 TOOL_TYPE_KEYWORDS
+SKIP_TYPES = {"request_count"}
+
+# 工具调用行 (type=function_call) 的工具名关键词 → 标准类型。
+# 官方账单 name 形如 server-tool-search / server-tool-fetch, 按关键词归并;
+# 未识别的工具调用行仍跳过 (amount 可能是次数, 但口径未知)。
+TOOL_TYPE_KEYWORDS = (
+    ("search", "网页搜索"),
+    ("fetch", "网页抓取"),
+)
+FUNCTION_CALL = "function_call"
 
 # 计算字段 (按声明顺序执行)
 COMPUTED = {
@@ -130,31 +141,77 @@ def _model_for_date(model: str, bill_date: str) -> str:
     return model
 
 
+def _normalize_bill_date(mapped_row: dict) -> None:
+    """账单日期统一成 ISO 日期 (yyyy-mm-dd): 新版取日期部分, 旧版 yyyymmdd 补横杠。"""
+    d = str(mapped_row.get("bill_start", "")).strip()
+    m = DATE_COMPACT_RE.match(d)
+    if m:
+        mapped_row["bill_start"] = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+        return
+    m = DATE_ISO_RE.match(d)
+    if m:
+        mapped_row["bill_start"] = m.group(1)
+
+
+def _tool_type(raw_row: dict, mapped_row: dict) -> str | None:
+    """识别网页搜索/抓取行: 按 name (新版) 或 type (兼容直接给 web_search) 的关键词判定。"""
+    hint = (
+        str(raw_row.get("name", "")) + " " + str(mapped_row.get("type", ""))
+    ).lower()
+    for keyword, label in TOOL_TYPE_KEYWORDS:
+        if keyword in hint:
+            return label
+    return None
+
+
+def _parse_tool_row(raw_row: dict, mapped_row: dict) -> dict | None:
+    """
+    按次计费的工具调用行 (网页搜索 / 网页抓取):
+      - amount 是调用次数, price 是每次单价 → cost = price * amount
+      - unit=call, unit_price 保持元/次 (不换算成 1M tokens)
+      - 模型名取账单 name (如 server-tool-search), 便于在明细里定位来源
+    未识别的工具调用返回 None (跳过)。
+    """
+    label = _tool_type(raw_row, mapped_row)
+    if not label:
+        return None
+    price = float(mapped_row.get("unit_price", 0.0) or 0.0)
+    count = int(mapped_row.get("tokens", 0) or 0)
+
+    mapped_row["type"] = label
+    mapped_row["unit"] = "call"
+    mapped_row["model"] = str(raw_row.get("name", "") or label).strip()
+    mapped_row["tokens"] = count
+    mapped_row["cost"] = price * count
+    mapped_row["unit_price"] = price
+    _normalize_bill_date(mapped_row)
+    return mapped_row
+
+
 def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     """
-    1. 跳过非 token 计费行 (SKIP_TYPES): request_count / function_call
-    2. 账单日期统一成 ISO 日期 (yyyy-mm-dd):
+    1. 跳过非 token 计费行 (SKIP_TYPES): request_count
+    2. 网页搜索/抓取 (function_call) 按次计费导入 (unit=call)
+    3. 账单日期统一成 ISO 日期 (yyyy-mm-dd):
        新版 start_time_iso 取日期部分 (2026-06-22T00:00:00+08:00 → 2026-06-22)
        旧版 utc_date 由 yyyymmdd 拆分 (20260621 → 2026-06-21)
-    3. 滚动别名按日期映射 (deepseek-flash → V4-Flash / V4.1-Flash / V4.1-Flash-1017)
+    4. 滚动别名按日期映射 (deepseek-flash → V4-Flash / V4.1-Flash / V4.1-Flash-1017)
 
     raw_row:     CSV 原始行 {原始列名: 值}
     mapped_row:  COLUMN_MAPPING 已提取的字段
     返回合并后的 row, 或 None 跳过该行。
     """
-    # 跳过非 token 计费记录 (调用量 / 工具调用, amount 不是 tokens)
+    # 网页搜索/抓取: amount 是调用次数, 按次计费 (unit=call)
+    raw_type = str(mapped_row.get("type", ""))
+    if raw_type == FUNCTION_CALL or raw_type in ("web_search", "web_fetch"):
+        return _parse_tool_row(raw_row, mapped_row)
+
+    # 跳过非 token 计费记录 (调用量, amount 不是 tokens)
     if mapped_row.get("type") in SKIP_TYPES:
         return None
 
     # 日期格式转换
-    d = str(mapped_row.get("bill_start", "")).strip()
-    m = DATE_COMPACT_RE.match(d)
-    if m:
-        mapped_row["bill_start"] = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
-    else:
-        m = DATE_ISO_RE.match(d)
-        if m:
-            mapped_row["bill_start"] = m.group(1)
+    _normalize_bill_date(mapped_row)
 
     # 滚动别名按日期映射 (需先归一化日期)
     mapped_row["model"] = _model_for_date(

@@ -74,6 +74,40 @@ class TestParseRecords:
         assert r["cost"] == pytest.approx(10.0)  # 0.002 * 5000
         assert r["unit_price"] == pytest.approx(2000.0)
 
+    def test_deepseek_search_fetch_imported_as_call(self, tmp_path):
+        """网页搜索/抓取: amount 是次数, price 是元/次, 导入为 unit=call"""
+        headers = ["user_id", "start_time_iso", "end_time_iso", "model", "name",
+                   "api_key_name", "api_key", "type", "price", "amount"]
+        row_tpl = {
+            "user_id": "u1", "start_time_iso": "2026-11-02T00:00:00+08:00",
+            "end_time_iso": "2026-11-03T00:00:00+08:00", "api_key_name": "dsh",
+            "api_key": "sk-test", "price": "0.005",
+        }
+        lines = [",".join(headers)]
+        for name, typ, amount, price in [
+            ("server-tool-search", "function_call", "2", "0.005"),
+            ("server-tool-fetch", "function_call", "3", "0.005"),
+            ("DeepSeek-V4-Flash", "input_cache_hit_tokens", "1000", "0.00002"),
+            ("DeepSeek-V4-Flash", "request_count", "5", "0.00002"),
+        ]:
+            row = {**row_tpl, "name": name, "type": typ,
+                   "model": "" if typ.startswith("function_call") else name,
+                   "amount": amount, "price": price}
+            lines.append(",".join(row[h] for h in headers))
+        p = tmp_path / "deepseek_2026-11-01_2026-11-02.csv"
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        records = parse_records_from_file(str(p))
+        assert len(records) == 3  # request_count 跳过
+        calls = {r["type"]: r for r in records if r["unit"] == "call"}
+        assert set(calls) == {"网页搜索", "网页抓取"}
+        assert calls["网页搜索"]["tokens"] == 2
+        assert calls["网页搜索"]["cost"] == pytest.approx(0.01)
+        assert calls["网页搜索"]["unit_price"] == pytest.approx(0.005)
+        token_row = next(r for r in records if r["unit"] == "token")
+        assert token_row["type"] == "缓存输入"
+        assert token_row["unit_price"] == pytest.approx(20.0)  # 0.00002 * 1e6
+
     def test_paratera_synthetic(self, paratera_xlsx_factory):
         path = paratera_xlsx_factory(
             "paratera_2026-08-01_2026-08-31.csv",

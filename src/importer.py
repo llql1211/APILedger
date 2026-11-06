@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from models import STANDARD_FIELDS
+from models import STANDARD_FIELDS, UNIT_CALL, normalize_unit
 from db import (
     Database,
     parse_file_date_range,
@@ -199,13 +199,17 @@ def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
         print(f"     合并: {merged} 条同 key 记录", flush=True)
 
     # 终端提示: 显示处理完成
-    models_set = set(r["model"] for r in parsed if r["model"])
+    models_set = set(r["model"] for r in parsed if r["model"] and r.get("unit") != UNIT_CALL)
     types_set = set(r["type"] for r in parsed if r["type"])
     platforms_set = set(r["platform"] for r in parsed if r["platform"])
-    total_tokens = sum(r["tokens"] for r in parsed)
+    total_tokens = sum(r["tokens"] for r in parsed if r.get("unit") != UNIT_CALL)
+    total_calls = sum(r["tokens"] for r in parsed if r.get("unit") == UNIT_CALL)
     total_cost = sum(r["cost"] for r in parsed)
     print(f"     完成: {len(parsed)} 条 -> 平台 {len(platforms_set)} 个, 模型 {len(models_set)} 个, 类型 {len(types_set)} 个", flush=True)
-    print(f"     tokens: {total_tokens:,}, 金额: {total_cost:.2f}", flush=True)
+    if total_calls:
+        print(f"     tokens: {total_tokens:,}, 网页工具调用: {total_calls:,} 次, 金额: {total_cost:.2f}", flush=True)
+    else:
+        print(f"     tokens: {total_tokens:,}, 金额: {total_cost:.2f}", flush=True)
 
     return parsed
 
@@ -264,14 +268,20 @@ def _apply_preset_row(preset: Any, raw_row: Dict[str, Any], entry: Dict[str, Any
             return None  # 跳过此行
         entry = result
 
+    # 计量单位: 预设可在 parse_row 中标记 call (按次), 其余一律按 token。
+    # 按次计费行的 cost/unit_price 由 parse_row 自行算好, 不走下面的 COMPUTED
+    # (COMPUTED 的换算基于 tokens, 对按次计费不适用)。
+    entry["unit"] = normalize_unit(entry.get("unit"))
+
     # 3. 类型翻译
     typ = entry.get("type", "")
     tl = getattr(preset, "TYPE_MAP", {}).get(typ)
     if tl:
         entry["type"] = tl
 
-    # 4. 计算字段
-    apply_computed_fields(getattr(preset, "COMPUTED", {}), entry)
+    # 4. 计算字段 (仅 token 计量)
+    if entry["unit"] != UNIT_CALL:
+        apply_computed_fields(getattr(preset, "COMPUTED", {}), entry)
 
     # 5. 模型名归一化
     raw_model = entry.get("model", "")
@@ -293,6 +303,9 @@ def _post_process(records: List[Dict[str, Any]], pricing: dict):
     """
     # ── 第一遍: 计算 unit_price ──
     for entry in records:
+        # 按次计费行的单价是元/次, 已由预设算好; 不能按 tokens 再乘 1e6
+        if entry.get("unit") == UNIT_CALL:
+            continue
         if entry.get("unit_price", 0.0) == 0.0:
             tokens = entry.get("tokens", 0)
             cost = entry.get("cost", 0.0)
@@ -326,6 +339,9 @@ def _apply_price_hint(records: List[Dict[str, Any]], pricing: dict):
         return
 
     for entry in records:
+        # 按次计费行没有 1M tokens 单价, 不参与价格表反推
+        if entry.get("unit") == UNIT_CALL:
+            continue
         typ = entry.get("type", "")
         # 已精确区分的不再修改
         if typ in ("输入", "输出", "缓存输入"):

@@ -1,5 +1,7 @@
 """src/db.py - 数据库: 贡献明细、冲突检测、聚合、查询"""
 
+import sqlite3
+
 import pytest
 
 from db import (
@@ -10,11 +12,11 @@ from db import (
 
 def make_row(date="2026-08-01", platform="Paratera", project="vscode",
              model="GLM-5", type_="输入", tokens=1000, cost=0.01,
-             source_file="a.csv", unit_price=0.0):
+             source_file="a.csv", unit_price=0.0, unit="token"):
     return {
         "bill_start": date, "platform": platform, "project": project,
         "model": model, "type": type_, "tokens": tokens, "cost": cost,
-        "source_file": source_file, "unit_price": unit_price,
+        "source_file": source_file, "unit_price": unit_price, "unit": unit,
     }
 
 
@@ -114,6 +116,52 @@ class TestInitAndMigration:
         assert n == 1
         db3.close()
 
+    def test_old_schema_without_unit_migrated(self, tmp_path):
+        """旧库无 unit 列: 连接时自动补列, 历史数据默认按 token 计量"""
+        path = str(tmp_path / "oldschema.db")
+        conn = sqlite3.connect(path)
+        conn.execute(
+            """CREATE TABLE api_records (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 date TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '',
+                 project TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+                 type TEXT NOT NULL DEFAULT '', tokens INTEGER NOT NULL DEFAULT 0,
+                 cost REAL NOT NULL DEFAULT 0.0, unit_price REAL NOT NULL DEFAULT 0.0,
+                 source_file TEXT NOT NULL DEFAULT '',
+                 UNIQUE(date, platform, project, model, type))"""
+        )
+        conn.execute(
+            """CREATE TABLE record_sources (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 date TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '',
+                 project TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+                 type TEXT NOT NULL DEFAULT '', source_file TEXT NOT NULL DEFAULT '',
+                 tokens INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0.0,
+                 unit_price REAL NOT NULL DEFAULT 0.0,
+                 UNIQUE(date, platform, project, model, type, source_file))"""
+        )
+        conn.execute(
+            "INSERT INTO api_records (date, platform, project, model, type,"
+            " tokens, cost, unit_price, source_file)"
+            " VALUES ('2026-08-01','P','p','m','输入',100,1.0,10000.0,'old.csv')"
+        )
+        conn.commit()
+        conn.close()
+
+        db = Database(path)
+        db.connect()
+        cols = [r[1] for r in db.conn.execute("PRAGMA table_info(api_records)").fetchall()]
+        assert "unit" in cols
+        row = db.conn.execute(
+            "SELECT unit, tokens FROM api_records WHERE model='m'"
+        ).fetchone()
+        assert tuple(row) == ("token", 100)
+        src = db.conn.execute(
+            "SELECT unit FROM record_sources WHERE model='m'"
+        ).fetchone()
+        assert src[0] == "token"
+        db.close()
+
 
 # ── 写入: 贡献累加与聚合 ──────────────────────────────
 
@@ -158,6 +206,23 @@ class TestUpsertBatch:
         db.upsert_batch([make_row(tokens=0, cost=5.0, unit_price=3.3)])
         rows, _ = db.query()
         assert rows[0]["unit_price"] == pytest.approx(3.3)
+
+    def test_call_unit_aggregates_per_call_price(self, db):
+        """按次计费: tokens 列累计次数, 单价 = 总费用 / 总次数 (元/次)"""
+        db.upsert_batch([make_row(
+            model="server-tool-search", type_="网页搜索", tokens=2, cost=0.01,
+            unit_price=0.005, unit="call", source_file="a_2026-11-01_2026-11-02.csv",
+        )])
+        db.upsert_batch([make_row(
+            model="server-tool-search", type_="网页搜索", tokens=3, cost=0.015,
+            unit_price=0.005, unit="call", source_file="b_2026-11-03_2026-11-04.csv",
+        )])
+        rows, _ = db.query()
+        assert len(rows) == 1
+        assert rows[0]["unit"] == "call"
+        assert rows[0]["tokens"] == 5
+        assert rows[0]["cost"] == pytest.approx(0.025)
+        assert rows[0]["unit_price"] == pytest.approx(0.005)
 
 
 class TestReplaceKeysBatch:

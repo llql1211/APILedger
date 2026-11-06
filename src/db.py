@@ -15,6 +15,10 @@ APILedger - SQLite 数据库管理
                           (merge_import, --replace-lower 强制以新值为准)
                       --legacy 下则视为冲突交用户裁决 (check_conflicts /
                       replace_keys_batch)
+
+  计量单位: unit=token (默认, tokens 为 token 数, unit_price 元/百万tokens)
+            unit=call (按次计费, tokens 为次数, unit_price 元/次;
+                       如 DeepSeek 网页搜索/抓取)
 """
 
 import os
@@ -22,6 +26,7 @@ import re
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
+from models import UNIT_CALL, normalize_unit
 from paths import DB_PATH
 
 # ── 建表 SQL ─────────────────────────────────────
@@ -37,7 +42,8 @@ CREATE TABLE IF NOT EXISTS api_records (
     type            TEXT NOT NULL DEFAULT '',
     tokens          INTEGER NOT NULL DEFAULT 0,
     cost            REAL NOT NULL DEFAULT 0.0,
-    unit_price      REAL NOT NULL DEFAULT 0.0,  -- 单价/百万tokens
+    unit_price      REAL NOT NULL DEFAULT 0.0,  -- token: 元/百万tokens; call: 元/次
+    unit            TEXT NOT NULL DEFAULT 'token',  -- token: 按 tokens 计量; call: 按次计量
 
     source_file     TEXT NOT NULL DEFAULT '',
 
@@ -66,6 +72,7 @@ CREATE TABLE IF NOT EXISTS record_sources (
     tokens      INTEGER NOT NULL DEFAULT 0,
     cost        REAL NOT NULL DEFAULT 0.0,
     unit_price  REAL NOT NULL DEFAULT 0.0,
+    unit        TEXT NOT NULL DEFAULT 'token',
 
     UNIQUE(date, platform, project, model, type, source_file)
 )
@@ -73,24 +80,26 @@ CREATE TABLE IF NOT EXISTS record_sources (
 
 UPSERT_SOURCE_SQL = """
 INSERT INTO record_sources (date, platform, project, model, type, source_file,
-                            tokens, cost, unit_price)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            tokens, cost, unit_price, unit)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(date, platform, project, model, type, source_file)
 DO UPDATE SET
     tokens      = excluded.tokens,
     cost        = excluded.cost,
-    unit_price  = excluded.unit_price
+    unit_price  = excluded.unit_price,
+    unit        = excluded.unit
 """
 
 UPSERT_AGGREGATE_SQL = """
 INSERT INTO api_records (date, platform, project, model, type,
-                         tokens, cost, unit_price, source_file)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         tokens, cost, unit_price, unit, source_file)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(date, platform, project, model, type)
 DO UPDATE SET
     tokens      = excluded.tokens,
     cost        = excluded.cost,
     unit_price  = excluded.unit_price,
+    unit        = excluded.unit,
     source_file = excluded.source_file
 """
 
@@ -173,6 +182,10 @@ class Database:
             cur.execute(idx_sql)
         cur.execute(CREATE_SOURCES_SQL)
 
+        # 旧库迁移: 补 unit 列 (token / call 计量单位), 旧数据默认为 token
+        self._ensure_column(cur, "api_records", "unit", "TEXT NOT NULL DEFAULT 'token'")
+        self._ensure_column(cur, "record_sources", "unit", "TEXT NOT NULL DEFAULT 'token'")
+
         # 旧库迁移: api_records 已有数据但无贡献明细时, 整表回填
         # (每行视为其 source_file 的一次贡献, 数值不变)
         src_cnt = cur.execute("SELECT COUNT(*) FROM record_sources").fetchone()[0]
@@ -182,13 +195,22 @@ class Database:
             cur.execute(
                 """INSERT INTO record_sources
                      (date, platform, project, model, type, source_file,
-                      tokens, cost, unit_price)
+                      tokens, cost, unit_price, unit)
                    SELECT date, platform, project, model, type, source_file,
-                          tokens, cost, unit_price
+                          tokens, cost, unit_price, unit
                    FROM api_records"""
             )
 
         self.conn.commit()
+
+    def _ensure_column(
+        self, cur: sqlite3.Cursor, table: str, column: str, ddl: str
+    ) -> None:
+        """表已存在但缺少某列时补列 (SQLite 的 ADD COLUMN 不支持复杂默认值以外的东西,
+        这里只用于新增带常量默认值的列)。"""
+        cols = [r[1] for r in cur.execute(f"PRAGMA table_info({table})").fetchall()]
+        if column not in cols:
+            cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def _table_exists(self, name: str) -> bool:
         cur = self.conn.cursor()
@@ -299,7 +321,7 @@ class Database:
     ) -> Dict[str, Any]:
         """构造冲突条目, existing 取聚合行供 UI 展示"""
         cur.execute(
-            """SELECT tokens, cost, unit_price, source_file
+            """SELECT tokens, cost, unit_price, unit, source_file
                FROM api_records
                WHERE date = ? AND platform = ? AND project = ?
                  AND model = ? AND type = ?""",
@@ -307,7 +329,8 @@ class Database:
         )
         existing = cur.fetchone()
         old = dict(existing) if existing else {
-            "tokens": 0, "cost": 0.0, "unit_price": 0.0, "source_file": "",
+            "tokens": 0, "cost": 0.0, "unit_price": 0.0,
+            "unit": "token", "source_file": "",
         }
         return {
             "row": row,
@@ -327,6 +350,7 @@ class Database:
         records 中每项应包含:
           bill_start (日期), platform, project, model, type,
           tokens, cost, source_file
+        可选 unit: "token" (默认) / "call" (按次计费)
         """
         if not records:
             return 0
@@ -345,6 +369,7 @@ class Database:
                 int(r.get("tokens", 0) or 0),
                 float(r.get("cost", 0.0) or 0.0),
                 float(r.get("unit_price", 0.0) or 0.0),
+                normalize_unit(r.get("unit")),
             ))
             self._refresh_aggregate(cur, key)
 
@@ -372,6 +397,7 @@ class Database:
                 int(r.get("tokens", 0) or 0),
                 float(r.get("cost", 0.0) or 0.0),
                 float(r.get("unit_price", 0.0) or 0.0),
+                normalize_unit(r.get("unit")),
             ))
             self._refresh_aggregate(cur, key)
 
@@ -584,13 +610,13 @@ class Database:
         """
         cur.execute(
             """SELECT COUNT(*), SUM(tokens), SUM(cost), MAX(unit_price),
-                      GROUP_CONCAT(DISTINCT source_file)
+                      GROUP_CONCAT(DISTINCT source_file), MAX(unit)
                FROM record_sources
                WHERE date = ? AND platform = ? AND project = ?
                  AND model = ? AND type = ?""",
             key,
         )
-        count, total_tokens, total_cost, max_price, files = cur.fetchone()
+        count, total_tokens, total_cost, max_price, files, unit = cur.fetchone()
 
         if not count:
             cur.execute(
@@ -603,15 +629,19 @@ class Database:
 
         total_tokens = int(total_tokens or 0)
         total_cost = float(total_cost or 0.0)
+        unit = normalize_unit(unit)
 
-        # 单价: 有 tokens 时按总量重算, 否则沿用贡献中的单价
-        if total_tokens > 0:
+        # 单价: token 按百万 tokens 重算; 按次计量则重算每次均价。
+        # 无数量时沿用贡献中的单价 (如纯费用行)。
+        if total_tokens > 0 and unit == UNIT_CALL:
+            unit_price = round(total_cost / total_tokens, 6)
+        elif total_tokens > 0:
             unit_price = round(total_cost * 1_000_000 / total_tokens, 4)
         else:
             unit_price = float(max_price or 0.0)
 
         cur.execute(UPSERT_AGGREGATE_SQL, key + (
-            total_tokens, total_cost, unit_price, files or "",
+            total_tokens, total_cost, unit_price, unit, files or "",
         ))
 
     # ═══════════════════════════════════════════════

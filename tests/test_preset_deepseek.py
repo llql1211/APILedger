@@ -46,11 +46,38 @@ class TestParseRow:
         )
         assert row is None
 
-    def test_function_call_skipped(self, deepseek):
-        """工具调用行 amount 是次数不是 tokens, 暂不导入"""
+    def test_function_call_search_imported_as_call(self, deepseek):
+        """工具调用行 amount 是次数, price 是每次单价 → 按次计费导入"""
         row = deepseek.parse_row(
-            {}, {"type": "function_call", "model": "", "tokens": 2,
-                 "bill_start": "2026-11-02T00:00:00+08:00"}
+            {"name": "server-tool-search"},
+            {"type": "function_call", "model": "", "tokens": 2,
+             "unit_price": 0.005, "bill_start": "2026-11-02T00:00:00+08:00"},
+        )
+        assert row["type"] == "网页搜索"
+        assert row["unit"] == "call"
+        assert row["tokens"] == 2
+        assert row["cost"] == pytest.approx(0.01)
+        assert row["unit_price"] == pytest.approx(0.005)  # 元/次, 不乘 1e6
+        assert row["model"] == "server-tool-search"
+        assert row["bill_start"] == "2026-11-02"
+
+    def test_function_call_fetch_imported_as_call(self, deepseek):
+        row = deepseek.parse_row(
+            {"name": "server-tool-fetch"},
+            {"type": "function_call", "model": "", "tokens": 3,
+             "unit_price": 0.005, "bill_start": "2026-11-02T00:00:00+08:00"},
+        )
+        assert row["type"] == "网页抓取"
+        assert row["unit"] == "call"
+        assert row["tokens"] == 3
+        assert row["cost"] == pytest.approx(0.015)
+
+    def test_unknown_function_call_skipped(self, deepseek):
+        """未识别的工具调用口径未知, 继续跳过"""
+        row = deepseek.parse_row(
+            {"name": "server-tool-unknown"},
+            {"type": "function_call", "tokens": 2, "unit_price": 0.005,
+             "bill_start": "2026-11-02T00:00:00+08:00"},
         )
         assert row is None
 

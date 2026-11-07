@@ -78,6 +78,30 @@ class TestMainImport:
         assert os.path.exists(os.path.join(str(out_dir), "report.html"))
         assert len(opened) == 1 and opened[0].endswith("report.html")
 
+    def test_raw_export_imported_under_canonical_name(
+        self, main_env, capsys, monkeypatch
+    ):
+        import importer
+
+        (input_dir, archive_dir), factory, _ = main_env
+        raw_name = "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv"
+        raw = factory(
+            os.path.join(input_dir, raw_name),
+            [
+                make_paratera_row(desc="输入:1,000tokens",
+                                  bill_start="2026-11-01 14:00:00"),
+                make_paratera_row(desc="输出:2,000tokens",
+                                  bill_start="2026-11-06 23:00:00"),
+            ],
+        )
+        run_main(monkeypatch, "--no-open")
+        out = capsys.readouterr().out
+        canonical = "paratera_2026-11-01_2026-11-06.csv"
+        assert f"重命名] {raw_name} -> {canonical}" in out
+        assert os.path.exists(os.path.join(archive_dir, canonical))
+        assert not os.path.exists(raw)
+        assert os.path.exists(os.path.join(importer.RAW_DIR, raw_name))
+
     def test_no_open_flag(self, main_env, capsys, monkeypatch):
         (input_dir, _), factory, _ = main_env
         factory(os.path.join(input_dir, "paratera_2026-08-01_2026-08-31.csv"),

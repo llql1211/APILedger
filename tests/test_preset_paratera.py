@@ -92,3 +92,61 @@ class TestPresetContract:
 
     def test_desc_columns_cover_both_versions(self, paratera):
         assert paratera.DESC_COLUMNS == ("规格", "配置描述")
+
+
+class _PrepContext:
+    """prepare_input 钩子的最小桩件"""
+
+    def __init__(self, filename, rows):
+        self.filename = filename
+        self.path = "/raw/" + filename
+        self._rows = rows
+        self.prepared = None
+
+    def read_table(self):
+        return self._rows
+
+    def prepare_file(self, src_path, filename):
+        self.prepared = (src_path, filename)
+        return "/input/" + filename
+
+
+class TestPrepareInput:
+    def test_raw_export_renamed(self, paratera):
+        ctx = _PrepContext(
+            "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv",
+            [
+                {"资源名称": "p", "费用(元)": "0.1", "账单开始时间": "2026-11-01 14:00:00"},
+                {"资源名称": "p", "费用(元)": "0.2", "账单开始时间": "2026-11-06 23:00:00"},
+            ],
+        )
+        result = paratera.prepare_input(ctx)
+        assert result == "/input/paratera_2026-11-01_2026-11-06.csv"
+        assert ctx.prepared[0] == ctx.path
+
+    def test_normal_canonical_name_not_handled(self, paratera):
+        ctx = _PrepContext(
+            "paratera_2026-11-01_2026-11-06.csv",
+            [{"资源名称": "p", "费用(元)": "0.1", "账单开始时间": "2026-11-01"}],
+        )
+        assert paratera.prepare_input(ctx) is None
+
+    def test_wrong_headers_not_handled(self, paratera):
+        ctx = _PrepContext(
+            "明细账单_2026-11-01_2026-11-07_1_按扣费周期.csv",
+            [{"其他": "x"}],
+        )
+        assert paratera.prepare_input(ctx) is None
+
+    def test_renamed_export_matched_by_headers(self, paratera):
+        """平台改了导出名 (无中文关键词) 时, 仍按表头识别"""
+        ctx = _PrepContext(
+            "export.csv",
+            [
+                {"资源名称": "p", "费用(元)": "0.1", "账单开始时间": "2026-11-01"},
+                {"资源名称": "p", "费用(元)": "0.2", "账单开始时间": "2026-11-06"},
+            ],
+        )
+        assert paratera.prepare_input(ctx) == (
+            "/input/paratera_2026-11-01_2026-11-06.csv"
+        )

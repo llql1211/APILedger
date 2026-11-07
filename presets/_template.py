@@ -154,3 +154,43 @@ MODEL_MAP = {
 #         "output":     8.0,
 #     },
 # }
+
+
+# ═══════════════════════════════════════════════════
+# 9. 原始账单展开 / 重命名 (可选)
+# ═══════════════════════════════════════════════════
+
+# 平台后台下载的文件不是规范名 (例如 zip 压缩包、含中文的导出名) 时,
+# 可定义 prepare_input(ctx) 在读取前展开、选出正确的 CSV 并重命名。
+# 返回规范化后的文件路径; 返回 None 表示不处理该文件 (继续尝试其他预设)。
+#
+# ctx 提供:
+#   ctx.filename / ctx.path      原始文件名 / 路径
+#   ctx.read_table()             按魔数读取本地 csv/xlsx → list[dict]
+#   ctx.zip_entries()            zip 内条目名列表
+#   ctx.read_zip_table(entry)    读取 zip 内 CSV 条目 → list[dict]
+#   ctx.read_zip_bytes(entry)    读取 zip 内条目原始字节
+#   ctx.prepare_file(src, name)  复制本地文件为 input/<name>, 返回新路径
+#   ctx.prepare_bytes(data, name) 写入 input/<name>, 返回新路径
+#
+# 引擎 helpers:
+#   from presets import bill_date_bounds, build_canonical_filename
+#   bill_date_bounds(rows, ["日期列"]) → (最早, 最晚) 计费日
+#   build_canonical_filename("前缀", ctx.filename, 日期范围) → "前缀_起_止.csv"
+#
+# 示例 (zip 内有两个 CSV, 取含 price/amount 的用量明细):
+# from presets import bill_date_bounds, build_canonical_filename
+#
+# def prepare_input(ctx):
+#     if not ctx.filename.lower().endswith(".zip"):
+#         return None
+#     entries = [e for e in ctx.zip_entries() if e.lower().endswith(".csv")]
+#     for entry in entries:
+#         rows = ctx.read_zip_table(entry)
+#         if rows and {"price", "amount"} <= {str(k).lower() for k in rows[0]}:
+#             name = build_canonical_filename(
+#                 "yourplatform", ctx.filename,
+#                 bill_date_bounds(rows, ["日期列"]),
+#             )
+#             return ctx.prepare_bytes(ctx.read_zip_bytes(entry), name)
+#     return None

@@ -1,6 +1,9 @@
 """src/importer.py - 文件读取、解析、聚合、导入 (替换 / 两阶段)、归档"""
 
+import csv
+import io
 import os
+import zipfile
 
 import pytest
 
@@ -11,6 +14,8 @@ from importer import (
     _merge_by_key,
     _post_process,
     commit_import,
+    normalize_input_file,
+    normalize_input_files,
     parse_records_from_file,
     process_single_file,
     process_single_file_replace,
@@ -51,12 +56,12 @@ class TestFileReading:
 
     def test_scan_input_files_sorted(self, import_env):
         input_dir, _ = import_env
-        for name in ["b.csv", "a.csv", "c.txt", "~$lock.xlsx"]:
+        for name in ["b.csv", "a.csv", "c.txt", "d.zip", "~$lock.xlsx"]:
             open(os.path.join(input_dir, name), "w").close()
         files = scan_input_files()
         names = [os.path.basename(f) for f in files]
         assert "c.txt" not in names and "~$lock.xlsx" not in names
-        assert set(names) == {"a.csv", "b.csv"}
+        assert set(names) == {"a.csv", "b.csv", "d.zip"}
 
 
 # ── 解析 ──────────────────────────────────────────────
@@ -562,3 +567,155 @@ class TestTwoPhaseImport:
         assert res["new_count"] == 0
         assert not os.path.exists(p)                       # 已归档
         assert os.path.exists(os.path.join(archive_dir, "paratera_empty.csv"))
+
+
+# ── 原始账单展开 / 重命名 ─────────────────────────────
+
+DEEPSEEK_AMOUNT_HEADERS = [
+    "user_id", "start_time_iso", "end_time_iso", "model", "name",
+    "api_key_name", "api_key", "type", "price", "amount",
+]
+DEEPSEEK_COST_HEADERS = [
+    "user_id", "start_time_iso", "end_time_iso", "model", "name",
+    "wallet_type", "cost", "currency",
+]
+
+
+def _csv_bytes(headers, rows):
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=headers)
+    writer.writeheader()
+    writer.writerows(rows)
+    return buf.getvalue().encode("utf-8")
+
+
+def _deepseek_amount_csv():
+    rows = [
+        {"user_id": "u", "start_time_iso": "2026-11-02T00:00:00+08:00",
+         "end_time_iso": "2026-11-03T00:00:00+08:00", "model": "deepseek-flash",
+         "name": "deepseek-flash", "api_key_name": "dsh", "api_key": "sk-x",
+         "type": "input_cache_miss_tokens", "price": "0.000001", "amount": "1000"},
+        {"user_id": "u", "start_time_iso": "2026-11-02T00:00:00+08:00",
+         "end_time_iso": "2026-11-03T00:00:00+08:00", "model": "deepseek-flash",
+         "name": "deepseek-flash", "api_key_name": "dsh", "api_key": "sk-x",
+         "type": "request_count", "price": "", "amount": "2"},
+        {"user_id": "u", "start_time_iso": "2026-11-06T00:00:00+08:00",
+         "end_time_iso": "2026-11-07T00:00:00+08:00", "model": "deepseek-flash",
+         "name": "deepseek-flash", "api_key_name": "dsh", "api_key": "sk-x",
+         "type": "output_tokens", "price": "0.000004", "amount": "100"},
+    ]
+    return _csv_bytes(DEEPSEEK_AMOUNT_HEADERS, rows)
+
+
+def _deepseek_cost_csv():
+    rows = [
+        {"user_id": "u", "start_time_iso": "2026-11-02T00:00:00+08:00",
+         "end_time_iso": "2026-11-03T00:00:00+08:00", "model": "deepseek-flash",
+         "name": "deepseek-flash", "wallet_type": "Paid",
+         "cost": "0.1", "currency": "CNY"},
+    ]
+    return _csv_bytes(DEEPSEEK_COST_HEADERS, rows)
+
+
+def _write_deepseek_zip(path):
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("cost-2026-11-01_2026-11-07.csv", _deepseek_cost_csv())
+        zf.writestr("amount-2026-11-01_2026-11-07.csv", _deepseek_amount_csv())
+    return path
+
+
+class TestRawInputPreparation:
+    def test_paratera_raw_export_renamed_and_imported(
+        self, db, import_env, raw_dir, paratera_xlsx_factory
+    ):
+        input_dir, archive_dir = import_env
+        raw_name = "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv"
+        raw = paratera_xlsx_factory(raw_name, [
+            make_paratera_row(desc="输入:1,000tokens",
+                              bill_start="2026-11-01 14:00:00", cost=0.5),
+            make_paratera_row(desc="输出:2,000tokens",
+                              bill_start="2026-11-06 23:00:00", cost=0.8),
+        ])
+
+        res = process_single_file_replace(db, raw)
+        canonical = "paratera_2026-11-01_2026-11-06.csv"
+        assert res["filename"] == canonical
+        assert res["date_range"] == ("2026-11-01", "2026-11-06")
+        assert res["records"] == 2
+        assert os.path.exists(os.path.join(archive_dir, canonical))
+        assert not os.path.exists(raw)
+        assert os.path.exists(os.path.join(raw_dir, raw_name))
+        assert not os.listdir(input_dir)
+
+        got, _ = db.query()
+        assert len(got) == 2
+        assert {r["source_file"] for r in got} == {canonical}
+
+    def test_deepseek_zip_picks_amount_csv_and_imports(
+        self, db, import_env, raw_dir, tmp_path
+    ):
+        input_dir, archive_dir = import_env
+        raw_name = "usage_data_2026-11-01_2026-11-07.zip"
+        raw = _write_deepseek_zip(str(tmp_path / raw_name))
+
+        res = process_single_file_replace(db, raw)
+        canonical = "deepseek_2026-11-01_2026-11-06.csv"
+        assert res["filename"] == canonical
+        assert res["date_range"] == ("2026-11-01", "2026-11-06")
+        assert res["records"] == 2           # request_count 行被跳过
+        assert os.path.exists(os.path.join(archive_dir, canonical))
+        assert not os.path.exists(raw)
+        assert os.path.exists(os.path.join(raw_dir, raw_name))
+        assert not os.listdir(input_dir)
+
+        archived = os.path.join(archive_dir, canonical)
+        assert list(read_csv(archived)[0].keys()) == DEEPSEEK_AMOUNT_HEADERS
+
+        got, _ = db.query()
+        assert {r["type"] for r in got} == {"输入", "输出"}
+        assert sum(r["tokens"] for r in got) == 1100
+
+    def test_normalize_input_file_canonical_name_is_noop(self, import_env):
+        input_dir, _ = import_env
+        p = os.path.join(input_dir, "paratera_2026-11-01_2026-11-06.csv")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("资源名称,费用(元)\n")
+        assert normalize_input_file(p) is None
+        assert os.path.exists(p)
+
+    def test_normalize_dry_run_keeps_raw_file(
+        self, import_env, raw_dir, paratera_xlsx_factory
+    ):
+        input_dir, _ = import_env
+        raw_name = "明细账单_2026-11-01_2026-11-07_1_按扣费周期.csv"
+        raw = paratera_xlsx_factory(
+            os.path.join(input_dir, raw_name),
+            [make_paratera_row(bill_start="2026-11-06 23:00:00")],
+        )
+        files = normalize_input_files(archive_raw=False)
+        assert [os.path.basename(f) for f in files] == [
+            "paratera_2026-11-01_2026-11-06.csv"
+        ]
+        assert os.path.exists(raw)                 # dry-run 不移动原始文件
+        assert os.listdir(raw_dir) == []
+        assert os.path.exists(os.path.join(
+            input_dir, "paratera_2026-11-01_2026-11-06.csv"
+        ))
+
+    def test_normalize_input_files_dedupes_same_canonical(
+        self, import_env, paratera_xlsx_factory
+    ):
+        input_dir, _ = import_env
+        rows = [make_paratera_row(bill_start="2026-11-06 23:00:00")]
+        for suffix in ("1", "2"):
+            paratera_xlsx_factory(
+                os.path.join(
+                    input_dir,
+                    f"明细账单_2026-11-01_2026-11-07_{suffix}_按扣费周期.csv",
+                ),
+                rows,
+            )
+        files = normalize_input_files()
+        assert [os.path.basename(f) for f in files] == [
+            "paratera_2026-11-01_2026-11-06.csv"
+        ]

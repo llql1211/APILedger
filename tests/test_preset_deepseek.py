@@ -152,3 +152,79 @@ class TestPresetContract:
     def test_model_map(self, deepseek):
         assert deepseek.MODEL_MAP["deepseek-chat"] == "DeepSeek-V3"
         assert deepseek.MODEL_MAP["deepseek-reasoner"] == "DeepSeek-R1"
+
+
+class _ZipContext:
+    """prepare_input 钩子的最小桩件: 模拟 zip 内的 cost/amount 两个 CSV"""
+
+    def __init__(self, filename, tables):
+        self.filename = filename
+        self.path = "/raw/" + filename
+        self._tables = tables
+        self.written = None
+
+    def zip_entries(self):
+        return list(self._tables)
+
+    def read_zip_table(self, entry):
+        return self._tables[entry]
+
+    def read_zip_bytes(self, entry):
+        return ("bytes:" + entry).encode()
+
+    def prepare_bytes(self, data, filename):
+        self.written = (data, filename)
+        return "/input/" + filename
+
+
+AMOUNT_ROWS = [
+    {"user_id": "u", "price": "0.000001", "amount": "100",
+     "start_time_iso": "2026-11-02T00:00:00+08:00"},
+    {"user_id": "u", "price": "0.000004", "amount": "50",
+     "start_time_iso": "2026-11-06T00:00:00+08:00"},
+]
+COST_ROWS = [
+    {"user_id": "u", "cost": "0.1", "wallet_type": "Paid",
+     "start_time_iso": "2026-11-02T00:00:00+08:00"},
+]
+
+
+class TestPrepareInput:
+    def test_amount_csv_selected_and_renamed(self, deepseek):
+        ctx = _ZipContext(
+            "usage_data_2026-11-01_2026-11-07.zip",
+            {
+                "cost-2026-11-01_2026-11-07.csv": COST_ROWS,
+                "amount-2026-11-01_2026-11-07.csv": AMOUNT_ROWS,
+            },
+        )
+        result = deepseek.prepare_input(ctx)
+        assert result == "/input/deepseek_2026-11-01_2026-11-06.csv"
+        assert ctx.written[0] == b"bytes:amount-2026-11-01_2026-11-07.csv"
+
+    def test_headers_select_amount_without_keyword(self, deepseek):
+        """平台改名后没有 amount 关键词时, 按表头选中用量明细"""
+        ctx = _ZipContext(
+            "usage_data_2026-11-01_2026-11-07.zip",
+            {
+                "summary.csv": COST_ROWS,
+                "detail.csv": AMOUNT_ROWS,
+            },
+        )
+        assert deepseek.prepare_input(ctx) == (
+            "/input/deepseek_2026-11-01_2026-11-06.csv"
+        )
+
+    def test_non_zip_not_handled(self, deepseek):
+        ctx = _ZipContext(
+            "deepseek_2026-11-01_2026-11-06.csv",
+            {"amount.csv": AMOUNT_ROWS},
+        )
+        assert deepseek.prepare_input(ctx) is None
+
+    def test_zip_without_matching_csv_not_handled(self, deepseek):
+        ctx = _ZipContext(
+            "usage_data_2026-11-01_2026-11-07.zip",
+            {"cost-2026-11-01_2026-11-07.csv": COST_ROWS},
+        )
+        assert deepseek.prepare_input(ctx) is None

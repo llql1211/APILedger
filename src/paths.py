@@ -7,7 +7,7 @@ APILedger - 项目路径解析
 便于从别处调用或让测试指向临时目录。
 
 目录约定:
-  data/    用户数据与产物 (input 账单 / archive 归档 / 数据库 / report.html)
+  data/    用户数据与产物 (input 账单 / archive 归档 / raw 原始下载 / 数据库 / report.html)
   presets/ 平台导入预设 (每平台一个 .py, 属于代码, 纳入版本控制)
   .cache/  运行时第三方下载缓存 (echarts.min.js), 不入库
 """
@@ -22,6 +22,7 @@ PROJECT_ROOT = os.path.abspath(
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 INPUT_DIR = os.path.join(DATA_DIR, "input")
 ARCHIVE_DIR = os.path.join(DATA_DIR, "archive")
+RAW_DIR = os.path.join(DATA_DIR, "raw")
 DB_PATH = os.path.join(DATA_DIR, "api_ledger.db")
 
 PRESETS_DIR = os.path.join(PROJECT_ROOT, "presets")

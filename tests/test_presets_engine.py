@@ -6,6 +6,8 @@ import presets
 from presets import (
     apply_column_mapping,
     apply_computed_fields,
+    bill_date_bounds,
+    build_canonical_filename,
     compute_field,
     detect_preset,
     get_model_map,
@@ -14,6 +16,9 @@ from presets import (
     get_pricing_dict,
     load_all_presets,
     match_type_by_price,
+    normalize_bill_date,
+    parse_filename_dates,
+    resolve_bill_period,
 )
 
 
@@ -196,3 +201,96 @@ def test_get_pricing_and_model_map():
     mod = load_all_presets()[0]
     assert isinstance(get_pricing_dict(mod), dict)
     assert isinstance(get_model_map(mod), dict)
+
+
+# ── 原始账单展开 / 重命名 ─────────────────────────────
+
+class TestParseFilenameDates:
+    def test_chinese_export_name_ignores_order_id(self):
+        name = "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv"
+        assert parse_filename_dates(name) == ("2026-11-01", "2026-11-07")
+
+    def test_zip_name(self):
+        assert parse_filename_dates("usage_data_2026-11-01_2026-11-07.zip") == (
+            "2026-11-01", "2026-11-07"
+        )
+
+    def test_no_date(self):
+        assert parse_filename_dates("paratera_export.csv") is None
+
+    def test_single_date(self):
+        assert parse_filename_dates("bill_2026-11-06.csv") == ("2026-11-06", "2026-11-06")
+
+    def test_invalid_date_ignored(self):
+        assert parse_filename_dates("bill_2026-13-40.csv") is None
+
+
+class TestNormalizeBillDate:
+    @pytest.mark.parametrize("value,expected", [
+        ("20260621", "2026-06-21"),
+        (" 20260621 ", "2026-06-21"),
+        ("2026-06-21", "2026-06-21"),
+        ("2026-11-02T00:00:00+08:00", "2026-11-02"),
+        ("2026-11-01 14:00:00", "2026-11-01"),
+    ])
+    def test_supported_formats(self, value, expected):
+        assert normalize_bill_date(value) == expected
+
+    @pytest.mark.parametrize("value", ["", None, "abc", "2026-13-01", "2026-02-30"])
+    def test_invalid_values(self, value):
+        assert normalize_bill_date(value) is None
+
+
+class TestBillDateBounds:
+    def test_min_max_and_column_fallback(self):
+        rows = [
+            {"start_time_iso": "2026-11-05T00:00:00+08:00"},
+            {"utc_date": "20261102"},
+            {"start_time_iso": "2026-11-06T00:00:00+08:00"},
+            {"start_time_iso": ""},
+        ]
+        assert bill_date_bounds(rows, ["start_time_iso", "utc_date"]) == (
+            "2026-11-02", "2026-11-06"
+        )
+
+    def test_no_dates(self):
+        assert bill_date_bounds([{"d": "x"}], ["d"]) == (None, None)
+
+
+class TestResolveBillPeriod:
+    def test_export_includes_empty_today(self):
+        """导出区间到 11-07, 但数据只到 11-06 → 归档名回退到 11-06"""
+        assert resolve_bill_period(
+            "usage_data_2026-11-01_2026-11-07.zip", ("2026-11-02", "2026-11-06")
+        ) == ("2026-11-01", "2026-11-06")
+
+    def test_monthly_export_keeps_period_end(self):
+        """整月导出数据只到 10-28, 仍保留导出区间截止 10-31"""
+        assert resolve_bill_period(
+            "paratera_2026-10-01_2026-10-31.csv", ("2026-09-30", "2026-10-28")
+        ) == ("2026-10-01", "2026-10-31")
+
+    def test_no_filename_dates_uses_bill_dates(self):
+        assert resolve_bill_period("export.csv", ("2026-11-02", "2026-11-06")) == (
+            "2026-11-02", "2026-11-06"
+        )
+
+    def test_no_dates_at_all(self):
+        assert resolve_bill_period("export.csv", (None, None)) is None
+
+
+class TestBuildCanonicalFilename:
+    def test_paratera_raw_export(self):
+        name = "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv"
+        assert build_canonical_filename(
+            "Paratera", name, ("2026-11-01", "2026-11-06")
+        ) == "paratera_2026-11-01_2026-11-06.csv"
+
+    def test_deepseek_zip(self):
+        name = "usage_data_2026-11-01_2026-11-07.zip amount-2026-11-01_2026-11-07.csv"
+        assert build_canonical_filename(
+            "DeepSeek", name, ("2026-11-02", "2026-11-06")
+        ) == "deepseek_2026-11-01_2026-11-06.csv"
+
+    def test_no_dates(self):
+        assert build_canonical_filename("X", "export.csv", (None, None)) is None

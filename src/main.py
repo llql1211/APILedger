@@ -2,7 +2,7 @@
 APILedger - API 账单管理工具 (命令行入口)
 
 使用流程:
-  1. 将 xlsx / csv 账单文件放入 data/input/ 文件夹
+  1. 将 xlsx / csv / zip 账单文件放入 data/input/ 文件夹
   2. 运行 pixi run start (等价于 pixi run python src/main.py)
      - 自动扫描导入 input/ 中的账单文件
      - 同平台、文件名日期区段重叠的旧账单被新账单替换; 仅部分重叠时逐 key 合并
@@ -27,7 +27,7 @@ import webbrowser
 import importer
 from db import Database
 from importer import (
-    scan_input_files,
+    normalize_input_files,
     process_single_file,
     process_single_file_replace,
     commit_import,
@@ -113,7 +113,7 @@ def run_import_replace(
     返回统计 dict。
     """
     os.makedirs(importer.INPUT_DIR, exist_ok=True)
-    files = scan_input_files()
+    files = normalize_input_files(archive_raw=not dry_run)
 
     if not files:
         print("input/ 目录中没有待导入文件。")
@@ -186,7 +186,7 @@ def run_import_legacy(db: Database, mode: str = "ask", dry_run: bool = False) ->
     返回统计 dict。
     """
     os.makedirs(importer.INPUT_DIR, exist_ok=True)
-    files = scan_input_files()
+    files = normalize_input_files(archive_raw=not dry_run)
 
     if not files:
         print("input/ 目录中没有待导入文件。")

@@ -1,9 +1,11 @@
 """
-APILedger - XLSX / CSV 文件扫描、读取、列匹配、两阶段导入、归档
+APILedger - XLSX / CSV / ZIP 文件扫描、原始账单展开、列匹配、两阶段导入、归档
 """
 
+import io
 import os
 import shutil
+import zipfile
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -14,7 +16,7 @@ from db import (
     parse_file_date_range,
     range_covers,
 )
-from paths import INPUT_DIR, ARCHIVE_DIR
+from paths import INPUT_DIR, ARCHIVE_DIR, RAW_DIR
 from presets import (
     load_all_presets,
     detect_preset,
@@ -26,7 +28,9 @@ from presets import (
 )
 
 
-SUPPORTED_EXTENSIONS = (".xlsx", ".csv")
+SUPPORTED_EXTENSIONS = (".xlsx", ".csv", ".zip")
+
+CSV_ENCODINGS = ("utf-8", "utf-8-sig", "gbk", "gb18030", "latin-1")
 
 
 class NoPresetError(Exception):
@@ -36,8 +40,12 @@ class NoPresetError(Exception):
     """
 
 
+class InputPrepError(Exception):
+    """预设的 prepare_input 钩子展开原始账单失败时抛出。"""
+
+
 def scan_input_files() -> List[str]:
-    """扫描 input/ 目录, 返回所有 .xlsx / .csv 文件路径 (按修改时间排序)"""
+    """扫描 input/ 目录, 返回所有 .xlsx / .csv / .zip 文件路径 (按修改时间排序)"""
     if not os.path.isdir(INPUT_DIR):
         return []
 
@@ -61,21 +69,27 @@ def read_xlsx(filepath: str) -> List[Dict[str, Any]]:
     return df.to_dict(orient="records")
 
 
-def read_csv(filepath: str) -> List[Dict[str, Any]]:
-    """用 pandas 读取 csv, 自动探测编码 (utf-8 → gbk 兜底), 返回 list of dict"""
-    for enc in ["utf-8", "utf-8-sig", "gbk", "gb18030", "latin-1"]:
+def _records_from_csv_bytes(data: bytes) -> List[Dict[str, Any]]:
+    """把 CSV 字节按常见编码依次尝试解码, 返回 list of dict。"""
+    for enc in CSV_ENCODINGS:
         try:
-            df = pd.read_csv(filepath, dtype=str, encoding=enc)
-            df = df.fillna("")
-            df.columns = [str(c).strip() for c in df.columns]
-            return df.to_dict(orient="records")
+            df = pd.read_csv(io.BytesIO(data), dtype=str, encoding=enc)
         except (UnicodeDecodeError, UnicodeError):
             continue
+        df = df.fillna("")
+        df.columns = [str(c).strip() for c in df.columns]
+        return df.to_dict(orient="records")
     # 最后兜底
-    df = pd.read_csv(filepath, dtype=str, encoding="utf-8", errors="replace")
+    df = pd.read_csv(io.BytesIO(data), dtype=str, encoding="utf-8", errors="replace")
     df = df.fillna("")
     df.columns = [str(c).strip() for c in df.columns]
     return df.to_dict(orient="records")
+
+
+def read_csv(filepath: str) -> List[Dict[str, Any]]:
+    """用 pandas 读取 csv, 自动探测编码 (utf-8 → gbk 兜底), 返回 list of dict"""
+    with open(filepath, "rb") as f:
+        return _records_from_csv_bytes(f.read())
 
 
 XLSX_MAGIC = b"PK\x03\x04"
@@ -93,20 +107,159 @@ def _is_xlsx_file(filepath: str) -> bool:
         return False
 
 
+def read_table(filepath: str) -> List[Dict[str, Any]]:
+    """按后缀/魔数读取 xlsx 或 csv, 返回 list of dict。"""
+    if filepath.lower().endswith(".csv") and not _is_xlsx_file(filepath):
+        return read_csv(filepath)
+    return read_xlsx(filepath)
+
+
+# ═══════════════════════════════════════════════════
+# 原始账单展开 / 重命名 (预设 prepare_input 钩子)
+# ═══════════════════════════════════════════════════
+
+class InputPrepContext:
+    """
+    prepare_input(ctx) 钩子的上下文, 由 importer 在读取前构造。
+
+    预设用它识别原始下载文件 (zip / 平台自定义命名)、选择正确的 CSV、
+    读取少量数据判断日期区段, 并把内容写成规范文件名放入 input/。
+    """
+
+    def __init__(self, filepath: str):
+        self.path = filepath
+        self.filename = os.path.basename(filepath)
+
+    # ── 读取 ──
+    def read_table(self, path: Optional[str] = None) -> List[Dict[str, Any]]:
+        """读取本地 xlsx / csv 为 list of dict。"""
+        return read_table(path or self.path)
+
+    def zip_entries(self, path: Optional[str] = None) -> List[str]:
+        """列出 zip 内所有条目名。"""
+        with zipfile.ZipFile(path or self.path) as zf:
+            return zf.namelist()
+
+    def read_zip_bytes(self, entry: str, path: Optional[str] = None) -> bytes:
+        """读取 zip 内单个条目的原始字节。"""
+        with zipfile.ZipFile(path or self.path) as zf:
+            return zf.read(entry)
+
+    def read_zip_table(
+        self, entry: str, path: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """把 zip 内的 CSV 条目读成 list of dict。"""
+        return _records_from_csv_bytes(self.read_zip_bytes(entry, path))
+
+    # ── 写出规范化账单 ──
+    def prepare_bytes(self, data: bytes, filename: str) -> str:
+        """把内容写入 input/<filename> (原子替换), 返回规范化后的文件路径。"""
+        os.makedirs(INPUT_DIR, exist_ok=True)
+        dest = os.path.join(INPUT_DIR, filename)
+        tmp = dest + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, dest)
+        return dest
+
+    def prepare_file(self, src_path: str, filename: str) -> str:
+        """把本地文件复制为 input/<filename>, 返回规范化后的文件路径。"""
+        with open(src_path, "rb") as f:
+            return self.prepare_bytes(f.read(), filename)
+
+
+def normalize_input_file(
+    filepath: str, archive_raw: bool = True, presets: Optional[List[Any]] = None
+) -> Optional[str]:
+    """
+    在读取前让预设展开原始账单 (zip / 平台导出命名), 并重命名为规范文件名。
+
+    返回规范化后的文件路径; 没有预设声明 prepare_input 或未命中时返回 None
+    (调用方按普通 csv/xlsx 处理)。原始文件默认移至 data/raw/ 留档,
+    archive_raw=False (dry-run) 时保留在原处。
+    """
+    filename = os.path.basename(filepath)
+    preset_list = presets if presets is not None else load_all_presets()
+    for mod in preset_list:
+        hook = getattr(mod, "prepare_input", None)
+        if not callable(hook):
+            continue
+        try:
+            prepared = hook(InputPrepContext(filepath))
+        except Exception as e:
+            raise InputPrepError(
+                f"预设 {get_preset_name(mod)} 展开 {filename} 失败: {e}"
+            ) from e
+        if not prepared:
+            continue
+
+        prepared = os.path.abspath(str(prepared))
+        if os.path.abspath(filepath) == prepared:
+            return prepared
+        if archive_raw:
+            _archive_raw_file(filepath)
+        print(f"  [重命名] {filename} -> {os.path.basename(prepared)}", flush=True)
+        return prepared
+    return None
+
+
+def normalize_input_files(archive_raw: bool = True) -> List[str]:
+    """
+    扫描 input/, 展开所有可识别的原始账单并返回待导入文件列表。
+
+    两个原始文件展开成同一规范文件名时, 以最后处理的为准 (只导入一次)。
+    """
+    os.makedirs(INPUT_DIR, exist_ok=True)
+    preset_list = load_all_presets()
+    files: List[str] = []
+    for path in scan_input_files():
+        try:
+            prepared = normalize_input_file(
+                path, archive_raw=archive_raw, presets=preset_list
+            )
+        except InputPrepError as e:
+            print(f"  [错误] {e}", flush=True)
+            prepared = None
+        files.append(prepared or path)
+
+    # 去重: 同一规范文件被多个原始文件展开时只导入一次
+    unique: List[str] = []
+    seen: set = set()
+    for path in files:
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def _archive_raw_file(filepath: str) -> None:
+    """把展开前的原始下载文件移至 data/raw/ 留档 (同名覆盖)。"""
+    os.makedirs(RAW_DIR, exist_ok=True)
+    dest = os.path.join(RAW_DIR, os.path.basename(filepath))
+    if os.path.exists(dest):
+        os.remove(dest)
+    shutil.move(filepath, dest)
+
+
 def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
     """
     读取 xlsx / csv 并解析为标准记录。
     不涉及数据库写入, 纯解析。
 
+    zip 必须先由预设 prepare_input 展开; 未展开的压缩包直接拒绝。
     匹配流程:
       尝试平台预设 (presets/*.py)，匹配则按预设解析。
       未匹配到任何预设时抛出 NoPresetError（严格模式，拒绝导入）。
     """
     filename = os.path.basename(filepath)
-    if filepath.lower().endswith(".csv") and not _is_xlsx_file(filepath):
-        records = read_csv(filepath)
-    else:
-        records = read_xlsx(filepath)
+    if filename.lower().endswith(".zip"):
+        raise NoPresetError(
+            f"\n  [拒绝] {filename}: 压缩包没有被任何预设展开。\n"
+            f"     请在 presets/ 对应平台预设中实现 prepare_input(ctx)，"
+            f"选择压缩包内的账单 CSV 并重命名。"
+        )
+    records = read_table(filepath)
 
     if not records:
         return []
@@ -470,6 +623,8 @@ def process_single_file_replace(
         "kept":       int,         # 保留旧值、忽略新值的记录数
     }
     """
+    # 原始账单 (zip / 平台导出命名) 先展开并重命名, 再按规范文件名导入
+    filepath = normalize_input_file(filepath, archive_raw=not dry_run) or filepath
     filename = os.path.basename(filepath)
     records = parse_records_from_file(filepath)
 
@@ -545,6 +700,7 @@ def process_single_file(
         "conflicts": List[conflict],
     }
     """
+    filepath = normalize_input_file(filepath, archive_raw=False) or filepath
     filename = os.path.basename(filepath)
 
     # 空文件直接归档

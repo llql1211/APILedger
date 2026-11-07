@@ -14,8 +14,14 @@
 
 import re
 
+from presets import bill_date_bounds, build_canonical_filename
+
 # 文件名关键词
 MATCH_FILENAME = ["paratera"]
+
+# 平台后台导出的原始文件名关键词 (中文导出名, 不含 "paratera")
+# 命中后由 prepare_input 展开并重命名为 paratera_<起>_<止>.csv
+RAW_FILENAME_KEYWORDS = ("明细账单", "按扣费周期")
 
 # 表头关键词: 只取新旧账单都有的稳定列。
 # 2026-10 起明细列由 "配置描述" 改名为 "规格", 不能写进这里, 否则旧账单匹配不上预设。
@@ -151,3 +157,37 @@ def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     mapped_row["type"] = TYPE_MAP.get(type_raw, type_raw)
     mapped_row["tokens"] = int(m.group(2).replace(",", ""))
     return mapped_row
+
+
+def prepare_input(ctx) -> str | None:
+    """
+    展开平台后台导出的原始明细账单。
+
+    原始文件名形如
+        明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv
+    实际内容可能是 xlsx (后缀被平台写成 .csv), 读取由 ctx.read_table 按魔数兼容。
+    命中后重命名为 paratera_<起>_<止>.csv 再走正常导入流程; 未命中返回 None。
+    """
+    # 已经是规范名的账单不再处理, 避免重复展开
+    if ctx.filename.lower().startswith("paratera"):
+        return None
+    # 其他命名的 csv/xlsx 也允许按表头识别 (平台改导出名时仍可用)
+    is_table = ctx.filename.lower().endswith((".csv", ".xlsx"))
+    has_keyword = any(keyword in ctx.filename for keyword in RAW_FILENAME_KEYWORDS)
+    if not (is_table or has_keyword):
+        return None
+
+    rows = ctx.read_table()
+    if not rows:
+        return None
+    headers = list(rows[0].keys())
+    if not all(any(keyword in header for header in headers)
+               for keyword in MATCH_HEADERS):
+        return None  # 文件名像导出账单, 但表头不是 Paratera, 交给其他预设
+
+    filename = build_canonical_filename(
+        "paratera", ctx.filename, bill_date_bounds(rows, ["账单开始时间"])
+    )
+    if not filename:
+        return None
+    return ctx.prepare_file(ctx.path, filename)

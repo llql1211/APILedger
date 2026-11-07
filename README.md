@@ -4,13 +4,16 @@ API 账单数据管理与可视化工具（命令行导入 + 自包含 HTML 报�
 
 ## 使用说明
 
-1. **放入账单**：将 API 平台的账单文件（`.csv` / `.xlsx`）放入 `data/input/`
+1. **放入账单**：将 API 平台的账单文件放入 `data/input/`
+   - 支持已重命名的 `.csv` / `.xlsx`（`平台_YYYY-MM-DD_YYYY-MM-DD.csv`）
+   - 也支持平台后台直接下载的原始文件：Paratera 的 `明细账单_..._按扣费周期.csv`（实际可能是 xlsx）、DeepSeek 的 `usage_data_YYYY-MM-DD_YYYY-MM-DD.zip`
+   - 原始文件由预设自动展开、选出正确的 CSV 并重命名，再进入正常导入流程
 2. **运行主程序**：`pixi run start`（等价于 `pixi run python src/main.py`）
    - 自动扫描并导入 `input/` 中的所有账单文件
    - **新账单替换旧账单**：同平台、文件名日期区段重叠的旧账单被本次新账单替换（重导出、补发、修正过的账单直接放进来即可，无需手工清理）；新账单只覆盖旧账单的一部分时按 key 逐条合并，旧账单里未被覆盖的那段数据保留
    - 同平台但日期区段不重叠的账单视为互补数据，正常累加
    - 导入完成自动生成 `data/report.html` 并用浏览器打开
-3. **自动归档**：导入成功的文件自动移至 `data/archive/`
+3. **自动归档**：导入成功的文件按规范名 `平台_YYYY-MM-DD_YYYY-MM-DD.csv` 移至 `data/archive/`；展开前的原始下载文件（zip / 中文导出名）移至 `data/raw/` 留档
 4. **随时查看报告**：双击 `data/report.html` 即可（单文件自包含，可复制分享，离线可用；导入新数据后重新运行主程序即会覆盖更新）
 
 ### 导入规则（替换模式）
@@ -58,7 +61,7 @@ API 账单数据管理与可视化工具（命令行导入 + 自包含 HTML 报�
 | `--legacy` | 回退到旧的冲突裁决流程（逐条询问覆盖 / 跳过） |
 | `--force` | 冲突全部覆盖，不询问（**仅 `--legacy` 下生效**） |
 | `--yes` | 冲突全部跳过，不询问（**仅 `--legacy` 下生效**，适合脚本） |
-| `--dry-run` | 仅检测，列出将被替换 / 合并的旧账单，不写入数据库也不归档文件 |
+| `--dry-run` | 仅检测，列出将被替换 / 合并的旧账单，不写入数据库也不归档文件（原始 zip / 导出名仍会展开为 `input/` 下的规范文件，但原始文件不移动） |
 | `--replace-lower` | 部分重叠时也以新账单为准（用于明确的向下修正） |
 | `--no-report` | 只导入，不生成报告 |
 | `--no-open` | 生成报告但不弹出浏览器 |
@@ -92,6 +95,30 @@ API 账单数据管理与可视化工具（命令行导入 + 自包含 HTML 报�
 
 ## 输入文件格式
 
+### 原始账单展开与重命名（`prepare_input`）
+
+平台后台下载的文件往往不是规范的 `平台_起_止.csv`：Paratera 是中文导出名（内容还可能是 xlsx），
+DeepSeek 是含两个 CSV 的 zip。预设可实现可选的 `prepare_input(ctx)` 钩子，在读取前完成展开与重命名：
+
+- `ctx.filename` / `ctx.path`：原始文件名 / 路径
+- `ctx.read_table()`：按魔数读取本地 csv/xlsx，返回 `list[dict]`
+- `ctx.zip_entries()` / `ctx.read_zip_table(entry)` / `ctx.read_zip_bytes(entry)`：读取 zip 内容
+- `ctx.prepare_file(src, filename)` / `ctx.prepare_bytes(data, filename)`：写入 `input/<filename>`，返回新路径
+- 返回 `None` 表示不处理该文件，继续尝试其他预设或按普通账单导入
+
+可复用 `presets.bill_date_bounds(rows, 日期列)` 与 `presets.build_canonical_filename(前缀, 原始文件名, 日期范围)` 生成规范名。
+日期区段规则：起始日取原始文件名日期区间的起点；截止日取区间终点，但如果终点恰好比最后计费日晚一天
+（平台把「今天」也算进导出区间、当天尚无账单），则回退到最后计费日。整月导出仍保留月末。
+
+现有实现：
+
+| 平台 | 原始文件 | 处理 |
+| :--- | :--- | :--- |
+| Paratera | `明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv`（可能是 xlsx） | 校验表头后重命名为 `paratera_2026-11-01_2026-11-06.csv` |
+| DeepSeek | `usage_data_2026-11-01_2026-11-07.zip`（含 `cost-*.csv` 与 `amount-*.csv`） | 按表头选 `amount-*.csv`（含 `price`/`amount` 用量明细），重命名为 `deepseek_2026-11-01_2026-11-06.csv`；`cost-*.csv` 只有汇总金额，不导入 |
+
+展开前的原始文件保存在 `data/raw/`，规范文件导入后归档到 `data/archive/`。
+
 ### 平台导入预设
 
 程序会优先匹配 `presets/` 下的**平台预设**。每个平台一个 `.py` 文件，定义该平台的相关规则：
@@ -101,6 +128,7 @@ API 账单数据管理与可视化工具（命令行导入 + 自包含 HTML 报�
 - type 翻译（统一为：输入 / 输出 / 缓存输入；按次计费的网页搜索 / 网页抓取由预设直接写入类型）
 - 模型名映射（平台原始名 → 统一名称）
 - 可选 `parse_row` 函数（处理从单个单元格解析多字段、跳过特殊记录、标记按次计费等复杂逻辑）
+- 可选 `prepare_input(ctx)` 函数（展开 zip / 识别平台原始导出名并重命名为规范文件名）
 
 匹配规则：先按文件名关键词，再按表头关键词，命中即使用该预设。**匹配不到任何预设时拒绝导入**，提示参照 `presets/_template.py` 编写预设。
 
@@ -146,7 +174,7 @@ APILedger/
 │   ├── report_template.html    # 报告 HTML 模板 (布局 / 样式 / 数据占位)
 │   ├── report.js               # 报告前端逻辑 (主题/图表/筛选/表格, 注入模板)
 │   ├── db.py                   # SQLite 数据库操作 (建表/UPSERT/替换删除/聚合查询)
-│   └── importer.py             # XLSX / CSV 文件扫描、列匹配、导入 (替换/两阶段)、归档
+│   └── importer.py             # 账单扫描/原始文件展开、列匹配、导入 (替换/两阶段)、归档
 ├── presets/                    # 平台导入预设 (每平台一个 .py 文件, 属于代码)
 │   ├── deepseek.py
 │   ├── paratera.py
@@ -157,8 +185,9 @@ APILedger/
 │   └── report_check/           # 报告图表 JS 校验 (pixi run check-report)
 ├── dev_notes/                  # 开发文档与踩坑笔记 (本地维护, 不入库)
 ├── data/                       # 用户数据与产物 (运行时自动创建, 不入库)
-│   ├── input/                  # 待导入的 XLSX / CSV 文件存放处
-│   ├── archive/                # 已导入文件的归档目录
+│   ├── input/                  # 待导入的 XLSX / CSV / zip 原始账单存放处
+│   ├── archive/                # 已导入文件的归档目录 (规范名 平台_起_止.csv)
+│   ├── raw/                    # 展开前的原始下载文件 (zip / 中文导出名) 留档
 │   ├── api_ledger.db           # SQLite 数据库文件
 │   └── report.html             # 生成的报告 (单文件自包含)
 ├── .cache/                     # 运行时第三方下载缓存 (echarts.min.js, 不入库)
@@ -167,7 +196,7 @@ APILedger/
 └── pixi.lock                   # 环境锁文件
 ```
 
-`data/`（含 `input/`、`archive/`、数据库、报告）与 `.cache/` 均为运行时自动创建，不纳入版本控制。
+`data/`（含 `input/`、`archive/`、`raw/`、数据库、报告）与 `.cache/` 均为运行时自动创建，不纳入版本控制。
 
 ---
 

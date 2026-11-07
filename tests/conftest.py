@@ -45,11 +45,22 @@ def import_env(tmp_path, monkeypatch):
 
     input_dir = tmp_path / "input"
     archive_dir = tmp_path / "archive"
+    raw_dir = tmp_path / "raw"
     input_dir.mkdir()
     archive_dir.mkdir()
+    raw_dir.mkdir()
     monkeypatch.setattr(importer, "INPUT_DIR", str(input_dir))
     monkeypatch.setattr(importer, "ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setattr(importer, "RAW_DIR", str(raw_dir))
     return str(input_dir), str(archive_dir)
+
+
+@pytest.fixture
+def raw_dir(import_env):
+    """展开前的原始下载文件归档目录 (data/raw/ 的测试替身)"""
+    import importer
+
+    return importer.RAW_DIR
 
 
 # ── 文件构造 helpers ──────────────────────────────────

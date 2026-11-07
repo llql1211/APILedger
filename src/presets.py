@@ -8,10 +8,11 @@ APILedger - 平台账单导入预设引擎
 新增平台只需在 presets/ 放一个 .py 文件，无需改代码。
 """
 
+import datetime as dt
 import importlib.util
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from paths import PRESETS_DIR
 
@@ -272,3 +273,127 @@ def get_pricing_dict(mod: Any) -> dict:
 def get_model_map(mod: Any) -> Dict[str, str]:
     """获取预设的模型名映射"""
     return getattr(mod, "MODEL_MAP", {}).copy()
+
+
+# ═══════════════════════════════════════════════════
+# 原始账单展开 / 重命名 (prepare_input 钩子辅助)
+# ═══════════════════════════════════════════════════
+
+# 文件名中的日期只用带分隔符的写法, 避免把订单号等长数字误认成日期
+_FILENAME_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+# 账单日期值: 兼容 yyyymmdd 与 ISO 日期/日期时间
+_COMPACT_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
+_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+
+
+def _valid_date(year: str, month: str, day: str) -> Optional[str]:
+    """校验并格式化为 yyyy-mm-dd; 非法日期返回 None。"""
+    try:
+        return dt.date(int(year), int(month), int(day)).isoformat()
+    except ValueError:
+        return None
+
+
+def parse_filename_dates(filename: str) -> Optional[Tuple[str, str]]:
+    """
+    从文件名解析日期区段 (起, 止), 只认 yyyy-mm-dd。
+    文件名没有日期时返回 None; 只有一个日期时区段为 (d, d)。
+    """
+    found = _FILENAME_DATE_RE.findall(os.path.basename(filename))
+    dates = [d for d in (_valid_date(*parts) for parts in found) if d]
+    if not dates:
+        return None
+    return min(dates), max(dates)
+
+
+def normalize_bill_date(value: Any) -> Optional[str]:
+    """
+    把账单里的日期值归一化为 yyyy-mm-dd。
+    兼容 yyyymmdd (20260621)、ISO 日期 (2026-06-21) 与日期时间
+    (2026-06-22T00:00:00+08:00 / 2026-06-22 00:00:00); 无法识别返回 None。
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    m = _COMPACT_DATE_RE.match(text)
+    if m:
+        return _valid_date(m.group(1), m.group(2), m.group(3))
+    m = _ISO_DATE_RE.match(text)
+    if m:
+        return _valid_date(m.group(1), m.group(2), m.group(3))
+    return None
+
+
+def bill_date_bounds(
+    rows: List[Dict[str, Any]], columns: Iterable[str]
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    取账单数据的 (最早, 最晚) 计费日。
+    columns 为候选日期列 (按顺序取第一个能解析的列); 没有可解析日期时返回 (None, None)。
+    """
+    dates: List[str] = []
+    for row in rows:
+        for col in columns:
+            date = normalize_bill_date(row.get(col))
+            if date:
+                dates.append(date)
+                break
+    if not dates:
+        return None, None
+    return min(dates), max(dates)
+
+
+def _next_day(date: str) -> str:
+    return (dt.date.fromisoformat(date) + dt.timedelta(days=1)).isoformat()
+
+
+def resolve_bill_period(
+    source_name: str, bill_dates: Tuple[Optional[str], Optional[str]]
+) -> Optional[Tuple[str, str]]:
+    """
+    决定归档文件名的日期区段 (起, 止)。
+
+    规则:
+      - 起始日优先取原始文件名区间的起点 (导出周期起点), 没有文件名日期时取最早计费日
+      - 截止日优先取原始文件名区间的终点; 若终点恰好比最晚计费日晚一天
+        (平台把"今天"也算进导出区间, 但当天还没有账单), 则回退到最晚计费日
+      - 文件名完全没有日期时, 用数据的 (最早, 最晚) 计费日
+
+    这样 2026-11-01~2026-11-07 的导出 (数据到 11-06) 命名为 ..._11-01_11-06,
+    而整月导出 (数据到 10-28) 仍保留 ..._10-01_10-31。
+    """
+    source = parse_filename_dates(source_name)
+    data_min, data_max = bill_dates
+
+    start = source[0] if source else data_min
+    if source:
+        end = source[1]
+        if data_max and end and _next_day(data_max) == end:
+            end = data_max
+    else:
+        end = data_max
+
+    if not start:
+        start = data_min
+    if not end:
+        end = start
+    if not start:
+        return None
+    return start, end
+
+
+def build_canonical_filename(
+    prefix: str,
+    source_name: str,
+    bill_dates: Tuple[Optional[str], Optional[str]],
+) -> Optional[str]:
+    """
+    生成归档用的规范文件名: <prefix>_<起>_<止>.csv。
+    无法确定日期时返回 None (调用方应放弃重命名)。
+    """
+    period = resolve_bill_period(source_name, bill_dates)
+    if not period:
+        return None
+    return f"{prefix.lower()}_{period[0]}_{period[1]}.csv"

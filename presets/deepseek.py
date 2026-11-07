@@ -22,10 +22,18 @@
   - 滚动别名 deepseek-flash 不同时段指向不同快照, 按账单日期映射 (见 MODEL_MAP_BY_DATE)
 """
 
+import os
 import re
+
+from presets import bill_date_bounds, build_canonical_filename
 
 # 文件名关键词
 MATCH_FILENAME = ["deepseek"]
+
+# 平台后台下载的原始文件是 zip; 内含 cost-*.csv 与 amount-*.csv 两个文件,
+# 只有 amount-*.csv 含 price/amount 用量明细 (cost-*.csv 只有汇总金额)。
+ZIP_SUFFIX = ".zip"
+AMOUNT_ENTRY_KEYWORD = "amount"
 
 # 表头关键词: 取新旧账单都有的稳定列, 避免改版后匹配不上
 # (旧版 utc_date / 新版 start_time_iso 都不写进这里)
@@ -223,3 +231,64 @@ def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
         mapped_row.get("model", ""), mapped_row.get("bill_start", "")
     )
     return mapped_row
+
+
+def _norm(text: str) -> str:
+    return str(text).lower().replace(" ", "")
+
+
+def _headers_match(headers) -> bool:
+    """表头是否含 DeepSeek 账单的稳定列 (user_id / price / amount)。"""
+    normalized = [_norm(h) for h in headers]
+    return all(
+        any(_norm(keyword) in header for header in normalized)
+        for keyword in MATCH_HEADERS
+    )
+
+
+def _pick_amount_entry(ctx, entries: list[str]):
+    """
+    从 zip 中选出用量明细 CSV。
+
+    优先文件名含 amount 的条目; 再用表头 (user_id / price / amount) 校验,
+    避免平台改命名后选到 cost-*.csv (只有汇总金额, 没有 tokens 明细)。
+    """
+    preferred = [e for e in entries if AMOUNT_ENTRY_KEYWORD in os.path.basename(e).lower()]
+    ordered = preferred + [e for e in entries if e not in preferred]
+    for entry in ordered:
+        try:
+            rows = ctx.read_zip_table(entry)
+        except Exception:
+            continue
+        if rows and _headers_match(rows[0].keys()):
+            return entry, rows
+    return None, None
+
+
+def prepare_input(ctx) -> str | None:
+    """
+    展开平台下载的 ZIP 账单。
+
+    zip 内同时有 cost-*.csv 与 amount-*.csv, 取 amount-*.csv (含 price/amount
+    用量明细), 重命名为 deepseek_<起>_<止>.csv 再走正常导入流程。
+    未命中 (不是 zip / 没有可用 CSV) 返回 None。
+    """
+    if not ctx.filename.lower().endswith(ZIP_SUFFIX):
+        return None
+
+    entries = [e for e in ctx.zip_entries() if e.lower().endswith(".csv")]
+    if not entries:
+        return None
+    entry, rows = _pick_amount_entry(ctx, entries)
+    if not entry:
+        return None
+
+    source_name = f"{ctx.filename} {os.path.basename(entry)}"
+    filename = build_canonical_filename(
+        "deepseek",
+        source_name,
+        bill_date_bounds(rows, ["start_time_iso", "utc_date"]),
+    )
+    if not filename:
+        return None
+    return ctx.prepare_bytes(ctx.read_zip_bytes(entry), filename)

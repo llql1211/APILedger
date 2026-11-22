@@ -283,9 +283,9 @@ function typeStackGroups(rowsArg) {
 }
 
 // 每日 × 平台·模型用量: [{ label, tokenTotal, costTotal, daily: Map(date -> {tokens, cost}) }]
-// 口径与 typeStackGroups 一致 (排除按次计费行, 同模型跨平台分列); 按所选指标总量降序,
-// 默认 token 口径即「模型 Token / 费用构成对比」的模型顺序; Top-15 防止堆叠段/图例过多。
-function dailyUsageGroups(rowsArg, metric) {
+// 口径与 typeStackGroups 一致 (排除按次计费行, 同模型跨平台分列); 模型顺序固定按 token
+// 总量降序 —— 与「模型 Token / 费用构成对比」一致, 切到费用也不重排; Top-15 也按 token 取。
+function dailyUsageGroups(rowsArg) {
   const map = new Map();
   const rows = [...(rowsArg || filtered)].filter(r => !isCallRow(r));
   for (const r of rows) {
@@ -305,11 +305,9 @@ function dailyUsageGroups(rowsArg, metric) {
     day.cost += cost;
     g.daily.set(d, day);
   }
-  const by = metric === 'cost' ? 'costTotal' : 'tokenTotal';
-  const tie = metric === 'cost' ? 'tokenTotal' : 'costTotal';
   return [...map.values()]
     .filter(g => g.tokenTotal > 0 || g.costTotal > 0)
-    .sort((a, b) => b[by] - a[by] || b[tie] - a[tie])
+    .sort((a, b) => b.tokenTotal - a.tokenTotal || b.costTotal - a.costTotal)
     .slice(0, 15);
 }
 
@@ -629,15 +627,15 @@ function renderStack() {
 }
 
 // ── 每日模型用量变化趋势: 按日 × 模型堆叠柱形图 (Token / 费用切换) ──
-// 堆叠顺序自下而上即 series 顺序 → 用量最多的模型在底层, 少的在上 (模型顺序与
-// 「模型 Token / 费用构成对比」一致); 同模型跨平台分列, 按次计费行不参与。
+// 堆叠顺序自下而上即 series 顺序 → Token 用量最多的模型在底层, 少的在上; 模型顺序
+// 固定与「模型 Token / 费用构成对比」一致 (按总 Token 排), 切费用不重排。按次计费行不参与。
 function renderUsageTrend() {
   const el = document.getElementById('chart-usage');
   const metric = chartMetric.usage;
   if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
   const tokenRows = filtered.filter(r => !isCallRow(r));
   if (!tokenRows.length) { showEmpty(el, '当前筛选无 Tokens 数据'); return; }
-  const groups = dailyUsageGroups(tokenRows, metric);
+  const groups = dailyUsageGroups(tokenRows);
   if (!groups.length) { showEmpty(el, '当前筛选无数据'); return; }
   const chart = getChart('usage', el);
   if (!chart) return;

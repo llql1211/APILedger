@@ -8,7 +8,8 @@
  *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里五图同主题
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
  *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"搜索/抓取"次数曲线
- *         5. 每日用量: 按日堆叠柱, 默认 Token 且模型按用量降序 (多的在下), 切费用后重排
+ *         5. 每日用量: 按日堆叠柱, 模型固定按总 Token 排名 (与构成对比一致, 多的在下),
+ *            切费用不重排, 两种指标的堆叠合计均与明细一致
  *         6. 均价曲线每个点都落在当日该模型原始单价范围 (含 5% 吸附容差) 内, 且不含按次计费行
  *         7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
  *         8. 各图表 tooltip 文案不含 undefined / NaN
@@ -193,7 +194,7 @@ if (!ROWS.length) {
     ok(leakedModels.length === 0, '模型对比图不包含按次计费的搜索/抓取模型', leakedModels);
   }
 
-  // ── 每日模型用量: 按日堆叠柱, 模型按用量降序 (最多的在底层), 默认 Token 口径 ──
+  // ── 每日模型用量: 按日堆叠柱, 模型按总 Token 排名 (与构成对比一致, 多的在底层) ──
   const labelOf = r => r.platform ? `${r.platform} · ${r.model || '(空)'}` : (r.model || '(空)');
   const rowsByLabel = new Map();
   for (const r of ROWS.filter(x => x.unit !== 'call')) {
@@ -201,6 +202,7 @@ if (!ROWS.length) {
     rowsByLabel.get(labelOf(r)).push(r);
   }
   const usageOpt = env.options['chart-usage'];
+  let usageLabels = [];
   if (!usageOpt) {
     ok(false, '每日模型用量图未渲染, 无法校验');
   } else {
@@ -213,8 +215,13 @@ if (!ROWS.length) {
        '每日模型用量默认选中 Token', [`实际: ${usageOpt.yAxis && usageOpt.yAxis.name}`]);
     const totals = usageOpt.series.map(s => sum(s.data));
     ok(totals.every((v, i) => i === 0 || totals[i - 1] >= v),
-       '模型按用量降序堆叠 (用量最多的在底层)',
+       '模型按总 Token 降序堆叠 (用量最多的在底层)',
        [totals.map(v => Number(v).toFixed(2)).join(' ≥ ')]);
+    const stackLabels = [...((env.options['chart-stack'] || {}).yAxis || {}).data || []].reverse();
+    usageLabels = usageOpt.series.map(s => s.name);
+    ok(usageLabels.join('|') === stackLabels.join('|'),
+       '模型顺序与「模型 Token / 费用构成对比」一致 (按总 Token 排名)',
+       [`每日用量: ${usageLabels.join(', ')}`, `构成对比: ${stackLabels.join(', ')}`]);
     const modelOk = usageOpt.series.every(s => {
       const want = sum((rowsByLabel.get(s.name) || []).map(r => r.tokens));
       return Math.abs(sum(s.data) - want) < 1e-6;
@@ -232,7 +239,7 @@ if (!ROWS.length) {
     ok(dayBad.length === 0, '每一日堆叠合计 = 当日 token 行用量', dayBad);
   }
 
-  // 切到费用: 纵轴单位随之切换, 堆叠顺序按费用重排且合计仍是各模型费用
+  // 切到费用: 纵轴单位随之切换, 模型顺序/颜色保持总 Token 排名, 合计改为各模型费用
   const costEnv = makeEnv();
   runReport(costEnv, 'filtered = ROWS; chartMetric.usage = "cost"; renderUsageTrend();');
   const costOpt = costEnv.options['chart-usage'];
@@ -242,10 +249,9 @@ if (!ROWS.length) {
     const sum = a => (a || []).reduce((s, v) => s + Number(v || 0), 0);
     ok(String(costOpt.yAxis && costOpt.yAxis.name).includes('费用'),
        '切换到费用后纵轴单位改为费用(¥)', [`实际: ${costOpt.yAxis && costOpt.yAxis.name}`]);
-    const totals = costOpt.series.map(s => sum(s.data));
-    ok(totals.every((v, i) => i === 0 || totals[i - 1] >= v),
-       '费用口径下同样按费用降序堆叠 (多的在下)',
-       [totals.map(v => Number(v).toFixed(2)).join(' ≥ ')]);
+    ok(costOpt.series.map(s => s.name).join('|') === usageLabels.join('|'),
+       '费用口径下模型顺序不重排, 仍按总 Token 排名',
+       [`Token: ${usageLabels.join(', ')}`, `费用: ${costOpt.series.map(s => s.name).join(', ')}`]);
     const modelOk = costOpt.series.every(s => {
       const want = sum((rowsByLabel.get(s.name) || []).map(r => r.cost));
       return Math.abs(sum(s.data) - want) < 0.01;
@@ -457,16 +463,18 @@ if (T) {
     { bill_start: '2026-08-01', platform: 'P', model: 'B', tokens: 400, cost: 5 },
     { bill_start: '2026-08-01', platform: 'P', model: 'S', tokens: 2, cost: 99, unit: 'call' },
   ];
-  const byTokens = T.dailyUsageGroups(usageRows, 'tokens');
+  const byTokens = T.dailyUsageGroups(usageRows);
   ok(byTokens.length === 2 && byTokens[0].label === 'P · B'
      && byTokens[1].daily.get('2026-08-02').tokens === 200
      && !byTokens.some(g => g.label.includes('S')),
      'dailyUsageGroups 按 token 降序、按日累计并排除按次计费行',
      [JSON.stringify(byTokens.map(g => ({ label: g.label, total: g.tokenTotal })))]);
-  const byCost = T.dailyUsageGroups(usageRows, 'cost');
-  ok(byCost.length === 2 && byCost[0].label === 'P · A' && byCost[1].label === 'P · B',
-     'dailyUsageGroups 按费用降序 (切指标时重排)',
-     [JSON.stringify(byCost.map(g => ({ label: g.label, total: g.costTotal })))]);
+  const sameOrder = T.dailyUsageGroups(usageRows.map(r =>
+    ({ ...r, cost: r.model === 'A' ? 99 : 1 })));
+  ok(sameOrder.length === 2 && sameOrder[0].label === 'P · B' && sameOrder[1].label === 'P · A',
+     'dailyUsageGroups 顺序只按 token, 不随费用变化',
+     [JSON.stringify(sameOrder.map(g => ({ label: g.label, total: g.tokenTotal,
+       cost: g.costTotal })))]);
 
   ok(T.isCallRow({ unit: 'call' }) === true && T.isCallRow({ unit: 'token' }) === false,
      'isCallRow 按 unit 识别按次计费行');

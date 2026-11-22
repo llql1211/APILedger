@@ -4,7 +4,7 @@
  * 由 report.py 在生成报告时注入 report_template.html 的 <script> 块 (替换模板里的
  * JS 占位符), 生成的 HTML 仍是单文件自包含。模板只管 HTML/CSS 与数据占位, 本文件管:
  *   - 主题切换与 ECharts 主题注册
- *   - 汇总卡片 / 趋势 / 模型对比 / 构成堆叠 / 每日均价 图表
+ *   - 汇总卡片 / 趋势 / 模型对比 / 构成堆叠 / 每日用量 / 每日均价 图表
  *   - 筛选、明细表排序与翻页
  *
  * 依赖同一 script 块内先声明的 DATA / CHART_COLORS / CHART_COLORS_DARK 与 echarts。
@@ -88,7 +88,7 @@ let pageSize = 30;            // 明细表每页条数 (Infinity = 全部)
 
 // 图表实例与指标状态
 const charts = {};
-const pieMetric = { stack: 'tokens' };
+const chartMetric = { stack: 'tokens', usage: 'tokens' };  // 可切换指标: 构成堆叠 / 每日用量
 let trendGran = '日';
 
 // 类型归并: 预设价格推断可能产生 "输入(缓存命中)" 等类型名, 统一归入三桶
@@ -279,6 +279,37 @@ function typeStackGroups(rowsArg) {
   return [...map.values()]
     .filter(g => g.tokenTotal > 0 || g.costTotal > 0)
     .sort((a, b) => b.tokenTotal - a.tokenTotal)
+    .slice(0, 15);
+}
+
+// 每日 × 平台·模型用量: [{ label, tokenTotal, costTotal, daily: Map(date -> {tokens, cost}) }]
+// 口径与 typeStackGroups 一致 (排除按次计费行, 同模型跨平台分列); 按所选指标总量降序,
+// 默认 token 口径即「模型 Token / 费用构成对比」的模型顺序; Top-15 防止堆叠段/图例过多。
+function dailyUsageGroups(rowsArg, metric) {
+  const map = new Map();
+  const rows = [...(rowsArg || filtered)].filter(r => !isCallRow(r));
+  for (const r of rows) {
+    const d = String(r.bill_start).slice(0, 10);
+    if (!d) continue;
+    const label = r.platform ? `${r.platform} · ${r.model || '(空)'}` : (r.model || '(空)');
+    let g = map.get(label);
+    if (!g) {
+      g = { label, tokenTotal: 0, costTotal: 0, daily: new Map() };
+      map.set(label, g);
+    }
+    const tokens = Number(r.tokens || 0), cost = Number(r.cost || 0);
+    g.tokenTotal += tokens;
+    g.costTotal += cost;
+    const day = g.daily.get(d) || { tokens: 0, cost: 0 };
+    day.tokens += tokens;
+    day.cost += cost;
+    g.daily.set(d, day);
+  }
+  const by = metric === 'cost' ? 'costTotal' : 'tokenTotal';
+  const tie = metric === 'cost' ? 'tokenTotal' : 'costTotal';
+  return [...map.values()]
+    .filter(g => g.tokenTotal > 0 || g.costTotal > 0)
+    .sort((a, b) => b[by] - a[by] || b[tie] - a[tie])
     .slice(0, 15);
 }
 
@@ -524,7 +555,7 @@ function renderModelBar() {
 // ── 模型构成对比: 平台×模型 100% 堆叠条形图 ──
 function renderStack() {
   const el = document.getElementById('chart-stack');
-  const metric = pieMetric.stack;
+  const metric = chartMetric.stack;
   const groups = typeStackGroups();
   if (!groups.length) { showEmpty(el, '当前筛选无数据'); return; }
   const chart = getChart('stack', el);
@@ -593,6 +624,74 @@ function renderStack() {
     grid: { left: 130, right: 120, top: 20, bottom: 40 },
     xAxis: { type: 'value', max: 100, axisLabel: { formatter: '{value}%', fontSize: 10 } },
     yAxis: { type: 'category', data: labels, axisLabel: { fontSize: 10 } },
+    series,
+  }, true);
+}
+
+// ── 每日模型用量变化趋势: 按日 × 模型堆叠柱形图 (Token / 费用切换) ──
+// 堆叠顺序自下而上即 series 顺序 → 用量最多的模型在底层, 少的在上 (模型顺序与
+// 「模型 Token / 费用构成对比」一致); 同模型跨平台分列, 按次计费行不参与。
+function renderUsageTrend() {
+  const el = document.getElementById('chart-usage');
+  const metric = chartMetric.usage;
+  if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
+  const tokenRows = filtered.filter(r => !isCallRow(r));
+  if (!tokenRows.length) { showEmpty(el, '当前筛选无 Tokens 数据'); return; }
+  const groups = dailyUsageGroups(tokenRows, metric);
+  if (!groups.length) { showEmpty(el, '当前筛选无数据'); return; }
+  const chart = getChart('usage', el);
+  if (!chart) return;
+
+  // 日期取筛选范围内全部日期并逐日补齐 (与「使用趋势」同口径: 无使用的日期也占位)
+  const dates = [];
+  const all = [...new Set(tokenRows.map(r => String(r.bill_start).slice(0, 10)).filter(Boolean))].sort();
+  if (all.length) {
+    const end = new Date(all[all.length - 1] + 'T00:00:00');
+    for (let d = new Date(all[0] + 'T00:00:00'); d <= end; d.setDate(d.getDate() + 1)) {
+      dates.push(periodKey(d, '日'));
+    }
+  }
+  const key = metric === 'cost' ? 'cost' : 'tokens';
+  const series = groups.map((g, i) => ({
+    name: g.label, type: 'bar', stack: 'usage', barMaxWidth: 36,
+    data: dates.map(d => {
+      const day = g.daily.get(d);
+      return day ? Number(day[key]) : 0;
+    }),
+    itemStyle: { color: P.series[i % P.series.length] },
+    emphasis: { focus: 'series' },
+  }));
+  // 图例平铺成若干行 (不翻页), 行数随容器宽度变化 → 据此预留底部空间, 否则会压住日期标签
+  const legendRows = Math.ceil(groups.length /
+    Math.max(1, Math.floor((el.clientWidth || 900) / 170)));
+
+  chart.setOption({
+    tooltip: {
+      trigger: 'axis', axisPointer: { type: 'shadow' },
+      formatter: params => {
+        let s = params[0].axisValue;
+        const shown = params.filter(p => Number(p.value) > 0);
+        const total = shown.reduce((sum, p) => sum + Number(p.value), 0);
+        for (const p of shown) {
+          const pct = total ? (Number(p.value) / total * 100).toFixed(2) : '0.00';
+          s += '<br>' + p.marker + ' ' + p.seriesName + ': ' + fmtMetric(p.value, metric)
+             + ' <span style="color:' + P.tipMuted + '">(' + pct + '%)</span>';
+        }
+        s += '<br><span style="color:' + P.tipMuted + '">合计: ' + fmtMetric(total, metric) + '</span>';
+        return s;
+      },
+    },
+    legend: { bottom: 0, type: 'plain', itemGap: 10, textStyle: { fontSize: 11 } },
+    // top 留出纵轴名称 (Tokens(M) / 费用(¥)) 的位置, 否则会被卡片标题压住;
+    // bottom 先给 45° 日期标签留够高度, 再加图例行高, 避免两者重叠
+    grid: { left: 70, right: 24, top: 46, bottom: 96 + legendRows * 22 },
+    xAxis: { type: 'category', data: dates, axisLabel: { rotate: 45, fontSize: 10 } },
+    yAxis: {
+      type: 'value', name: metric === 'cost' ? '费用(¥)' : 'Tokens(M)',
+      axisLabel: { fontSize: 10, formatter: v => metric === 'cost'
+        ? Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+        : (v / 1e6).toLocaleString('zh-CN', { maximumFractionDigits: 3 }) },
+    },
     series,
   }, true);
 }
@@ -703,6 +802,7 @@ function renderCharts() {
   renderTrend();
   renderModelBar();
   renderStack();
+  renderUsageTrend();
   renderAvgPrice();
 }
 
@@ -847,13 +947,13 @@ document.querySelectorAll('#tabs-gran button').forEach(btn => {
   });
 });
 
-// 堆叠图指标切换
-[['tabs-stack', 'stack', renderStack]].forEach(([tabsId, key, render]) => {
+// 构成堆叠 / 每日用量指标切换 (Token / 费用)
+[['tabs-stack', 'stack', renderStack], ['tabs-usage', 'usage', renderUsageTrend]].forEach(([tabsId, key, render]) => {
   document.querySelectorAll('#' + tabsId + ' button').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#' + tabsId + ' button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
-      pieMetric[key] = btn.dataset.m;
+      chartMetric[key] = btn.dataset.m;
       render();
     });
   });
@@ -935,7 +1035,8 @@ document.getElementById('btn-reset').addEventListener('click', resetFilters);
 
 window.addEventListener('resize', () => {
   Object.values(charts).forEach(c => c.resize());
-  renderAvgPrice();   // 图例换行数 / 底部留白随容器宽度变化, 需重算
+  renderUsageTrend(); // 图例换行数 / 底部留白随容器宽度变化, 需重算
+  renderAvgPrice();
 });
 
 // ═══════════════════════════════════════════
@@ -964,7 +1065,7 @@ applyPreset('1m');  // 初始默认区间: 近1月
 if (typeof window !== 'undefined') {
   window.__reportTest = {
     bucketIndex, bucketType, snapUnitPrice, officialPrice, isCallRow,
-    groupSum, aggregateByDate, periodKey, periodSum, typeStackGroups,
+    groupSum, aggregateByDate, periodKey, periodSum, typeStackGroups, dailyUsageGroups,
     niceAxis, fmtRateSeq, priceCell,
     fmtNum, fmtCost, fmtCost2, fmtTokensM, fmtMetric,
   };

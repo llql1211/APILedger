@@ -121,9 +121,9 @@ class TestBuildHtml:
             assert f'id="{fid}"' in html
 
     def test_chart_containers_present(self, seeded_db):
-        """全部图表容器齐全 (趋势/模型双条/构成堆叠/每日均价)"""
+        """全部图表容器齐全 (趋势/模型双条/构成堆叠/每日用量/每日均价)"""
         html = build_html(seeded_db)
-        for cid in ("chart-trend", "chart-model", "chart-stack", "chart-price"):
+        for cid in ("chart-trend", "chart-model", "chart-stack", "chart-usage", "chart-price"):
             assert f'id="{cid}"' in html
         # 类型分布饼图、模型分布饼图、平台占比饼图已删除
         assert 'chart-typepie' not in html
@@ -137,6 +137,15 @@ class TestBuildHtml:
         assert "legend: { bottom: 0, type: 'plain'" in html
         assert "minimumFractionDigits: 3, maximumFractionDigits: 3" in html   # 均价 3 位小数
         assert "Number(v).toFixed(3)" not in html     # 刻度不再强制小数点
+
+    def test_daily_usage_chart_wired(self, seeded_db):
+        """每日模型用量: 堆叠柱接入渲染流程, Token/费用切换默认 Token, 位于均价图之前"""
+        html = build_html(seeded_db)
+        assert html.count("renderUsageTrend") >= 4    # 定义 + renderCharts + 切 tab + resize
+        assert 'id="tabs-usage"' in html
+        assert '<button data-m="tokens" class="active">Token</button>' in html
+        assert '<button data-m="cost">费用</button>' in html
+        assert html.index('id="chart-usage"') < html.index('id="chart-price"')
 
     def test_stack_tooltip_shows_unit_price(self, seeded_db):
         """构成对比 tooltip: 各类型单价, 期间调价按 "¥2→¥5" 展示"""

@@ -57,7 +57,9 @@
   .chart-box h3 { font-size: 14px; margin-bottom: 8px; }
   .chart-box h3 .hint { color: var(--muted); font-weight: normal; font-size: 12px; }
   .chart { width: 100%; height: 320px; }
-  /* 各模型每日均价: 折线 + 多行平铺图例, 需要更高的画布 */
+  /* 每日模型用量: 底部日期斜标签 + 多行平铺图例, 需要更高的画布 */
+  #chart-usage { height: 440px; }
+  /* 各模型每日均价: 折线 + 多行平铺图例 */
   #chart-price { height: 400px; }
   .chart.empty { position: relative; }
   .chart-tabs { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
@@ -163,6 +165,14 @@
         <button data-m="cost">费用</button>
       </div>
       <div id="chart-stack" class="chart"></div>
+    </div>
+    <div class="chart-box wide">
+      <h3>每日模型用量变化趋势</h3>
+      <div class="chart-tabs" id="tabs-usage">
+        <button data-m="tokens" class="active">Token</button>
+        <button data-m="cost">费用</button>
+      </div>
+      <div id="chart-usage" class="chart"></div>
     </div>
     <div class="chart-box wide">
       <h3>模型均价变化趋势 <span class="hint">(每 1M Tokens 均价)</span></h3>

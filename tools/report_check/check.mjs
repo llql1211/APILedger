@@ -4,15 +4,16 @@
  * 用途: 无需浏览器, 跑一遍 data/report.html 内嵌的图表脚本, 校验"数据口径 /
  *       tooltip 文案 / 空态"这类渲染出来看不出、只能靠肉眼的隐性问题。
  *       校验项全部是稳定不变量 (不写死布局数字):
- *         1. 四个图表容器都拿到了 ECharts option (脚本没崩、没改名)
- *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里四图同主题
+ *         1. 五个图表容器都拿到了 ECharts option (脚本没崩、没改名)
+ *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里五图同主题
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
  *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"搜索/抓取"次数曲线
- *         5. 均价曲线每个点都落在当日该模型原始单价范围 (含 5% 吸附容差) 内, 且不含按次计费行
- *         6. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
- *         7. 各图表 tooltip 文案不含 undefined / NaN
- *         8. 空态 (无筛选结果 / 全零单价) 不抛异常, 且给出对应的空态提示
- *         9. window.__reportTest 暴露的纯函数可直接调用且口径正确
+ *         5. 每日用量: 按日堆叠柱, 默认 Token 且模型按用量降序 (多的在下), 切费用后重排
+ *         6. 均价曲线每个点都落在当日该模型原始单价范围 (含 5% 吸附容差) 内, 且不含按次计费行
+ *         7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
+ *         8. 各图表 tooltip 文案不含 undefined / NaN
+ *         9. 空态 (无筛选结果 / 全零单价 / 只有按次计费行) 不抛异常, 且给出对应的空态提示
+ *        10. window.__reportTest 暴露的纯函数可直接调用且口径正确
  *            (报告脚本已外置到 src/report.js, 钩子让这些函数不必整段脚本跑)
  *
  * 用法: pixi run check-report
@@ -44,7 +45,7 @@ if (scriptStart < 0) {
 }
 const scriptBody = html.slice(scriptStart, html.lastIndexOf('</script>')).trim();
 
-const CHART_IDS = ['chart-trend', 'chart-model', 'chart-stack', 'chart-price'];
+const CHART_IDS = ['chart-trend', 'chart-model', 'chart-stack', 'chart-usage', 'chart-price'];
 
 // ═══════════════════════════════════════════
 // 最小 DOM / ECharts 桩件
@@ -192,6 +193,66 @@ if (!ROWS.length) {
     ok(leakedModels.length === 0, '模型对比图不包含按次计费的搜索/抓取模型', leakedModels);
   }
 
+  // ── 每日模型用量: 按日堆叠柱, 模型按用量降序 (最多的在底层), 默认 Token 口径 ──
+  const labelOf = r => r.platform ? `${r.platform} · ${r.model || '(空)'}` : (r.model || '(空)');
+  const rowsByLabel = new Map();
+  for (const r of ROWS.filter(x => x.unit !== 'call')) {
+    if (!rowsByLabel.has(labelOf(r))) rowsByLabel.set(labelOf(r), []);
+    rowsByLabel.get(labelOf(r)).push(r);
+  }
+  const usageOpt = env.options['chart-usage'];
+  if (!usageOpt) {
+    ok(false, '每日模型用量图未渲染, 无法校验');
+  } else {
+    const sum = a => (a || []).reduce((s, v) => s + Number(v || 0), 0);
+    ok((usageOpt.series || []).length > 0
+       && usageOpt.series.every(s => s.type === 'bar' && s.stack === 'usage'),
+       '每日模型用量为堆叠柱形图',
+       [usageOpt.series.map(s => s.type + '/' + s.stack).join(', ')]);
+    ok(String(usageOpt.yAxis && usageOpt.yAxis.name).includes('Tokens'),
+       '每日模型用量默认选中 Token', [`实际: ${usageOpt.yAxis && usageOpt.yAxis.name}`]);
+    const totals = usageOpt.series.map(s => sum(s.data));
+    ok(totals.every((v, i) => i === 0 || totals[i - 1] >= v),
+       '模型按用量降序堆叠 (用量最多的在底层)',
+       [totals.map(v => Number(v).toFixed(2)).join(' ≥ ')]);
+    const modelOk = usageOpt.series.every(s => {
+      const want = sum((rowsByLabel.get(s.name) || []).map(r => r.tokens));
+      return Math.abs(sum(s.data) - want) < 1e-6;
+    });
+    ok(modelOk, '每个模型的堆叠合计 = 该模型 token 行用量 (不含按次计费)');
+    const labels = new Set(usageOpt.series.map(s => s.name));
+    const dayBad = [];
+    usageOpt.xAxis.data.forEach((d, i) => {
+      const got = usageOpt.series.reduce((s, ser) => s + Number(ser.data[i] || 0), 0);
+      const want = ROWS.filter(r => r.unit !== 'call' && labels.has(labelOf(r))
+                  && String(r.bill_start).slice(0, 10) === d)
+        .reduce((s, r) => s + Number(r.tokens || 0), 0);
+      if (got !== want) dayBad.push(`${d}: ${got} / ${want}`);
+    });
+    ok(dayBad.length === 0, '每一日堆叠合计 = 当日 token 行用量', dayBad);
+  }
+
+  // 切到费用: 纵轴单位随之切换, 堆叠顺序按费用重排且合计仍是各模型费用
+  const costEnv = makeEnv();
+  runReport(costEnv, 'filtered = ROWS; chartMetric.usage = "cost"; renderUsageTrend();');
+  const costOpt = costEnv.options['chart-usage'];
+  if (!costOpt) {
+    ok(false, '切到费用后每日模型用量图未渲染, 无法校验');
+  } else {
+    const sum = a => (a || []).reduce((s, v) => s + Number(v || 0), 0);
+    ok(String(costOpt.yAxis && costOpt.yAxis.name).includes('费用'),
+       '切换到费用后纵轴单位改为费用(¥)', [`实际: ${costOpt.yAxis && costOpt.yAxis.name}`]);
+    const totals = costOpt.series.map(s => sum(s.data));
+    ok(totals.every((v, i) => i === 0 || totals[i - 1] >= v),
+       '费用口径下同样按费用降序堆叠 (多的在下)',
+       [totals.map(v => Number(v).toFixed(2)).join(' ≥ ')]);
+    const modelOk = costOpt.series.every(s => {
+      const want = sum((rowsByLabel.get(s.name) || []).map(r => r.cost));
+      return Math.abs(sum(s.data) - want) < 0.01;
+    });
+    ok(modelOk, '费用口径下每个模型的堆叠合计 = 该模型费用 (不含按次计费)');
+  }
+
   // ── 均价曲线: 每个点必须是当日该模型原始单价的加权平均 (吸附只在 ±5% 内偏移) ──
   const priceOpt = env.options['chart-price'];
   if (!priceOpt) {
@@ -262,6 +323,9 @@ if (!ROWS.length) {
     } else if (id === 'chart-stack') {
       const i = Math.floor(opt.series[0].data.length / 2);
       samples = [opt.series.map(s => ({ axisValue: opt.yAxis.data[i], dataIndex: i, seriesName: s.name, marker: '■', value: s.data[i] }))];
+    } else if (id === 'chart-usage') {
+      const i = Math.floor(opt.xAxis.data.length / 2);
+      samples = [opt.series.map(s => ({ axisValue: opt.xAxis.data[i], seriesName: s.name, marker: '■', value: s.data[i] }))];
     } else if (id === 'chart-trend') {
       const i = Math.floor(opt.xAxis.data.length / 2);
       samples = [opt.series.map(s => ({ axisValue: opt.xAxis.data[i], seriesName: s.name, marker: '●', value: s.data[i] }))];
@@ -283,6 +347,7 @@ if (!ROWS.length) {
 console.log('\n── 暗色主题 ──');
 
 // 浅色系列色不应出现在暗色 option 里 (漏改一处 = 暗色下某条线/某个标签糊在深底上)
+// 五个图表都纳入检查: 新增图表漏接主题会在这里暴露
 const LIGHT_ONLY = ['#ffffff', '#1a1a1a', '#1f538d', '#2fa572', '#c0392b', '#8e44ad'];
 const darkEnv = makeEnv();
 const darkRun = runReport(darkEnv,
@@ -293,7 +358,7 @@ if (!darkRun.ROWS.length) {
 } else {
   const darkThemed = darkEnv.inits.filter(i => i.theme === 'apiLedgerDark').map(i => i.id);
   ok(CHART_IDS.every(id => darkThemed.includes(id)),
-     '切到暗色后四个图表都用暗色主题重建 (主题在 init 时绑定, 必须重建实例)',
+     '切到暗色后五个图表都用暗色主题重建 (主题在 init 时绑定, 必须重建实例)',
      [`未重建: ${CHART_IDS.filter(id => !darkThemed.includes(id)).join(', ') || '无'}`]);
   ok(darkEnv.document.documentElement.dataset.theme === 'dark', '主题选择写到 <html data-theme>');
   ok(darkEnv.localStorage.getItem('apiledger-theme') === 'dark', '主题选择被记住 (localStorage)');
@@ -329,18 +394,24 @@ if (!darkRun.ROWS.length) {
 console.log('\n── 空态 ──');
 
 const CASES = [
-  { name: '筛选无结果', tail: 'filtered = []; renderCharts();', expect: '当前筛选无数据' },
+  { name: '筛选无结果', tail: 'filtered = []; renderCharts();',
+    expect: { 'chart-price': '当前筛选无数据', 'chart-usage': '当前筛选无数据' } },
   { name: '有记录但全无单价', tail: 'filtered = ROWS.map(r => ({ ...r, unit_price: 0 })); renderCharts();',
-    expect: '当前筛选无可计算单价的记录' },
+    expect: { 'chart-price': '当前筛选无可计算单价的记录' } },
+  { name: '只有按次计费行', tail: 'filtered = ROWS.filter(r => r.unit === "call"); renderCharts();',
+    expect: { 'chart-price': '当前筛选无 Tokens 数据', 'chart-usage': '当前筛选无 Tokens 数据' } },
 ];
 
 for (const c of CASES) {
   const e = makeEnv();
   try {
     runReport(e, c.tail);
-    const el = e.els.get('chart-price');
-    const hint = el ? String(el.innerHTML) : '';
-    ok(hint.includes(c.expect), `空态「${c.name}」不抛异常且提示正确`);
+    const bad = [];
+    for (const [id, want] of Object.entries(c.expect)) {
+      const el = e.els.get(id);
+      if (!el || !String(el.innerHTML).includes(want)) bad.push(`${id}: ${el ? el.innerHTML : '无元素'}`);
+    }
+    ok(bad.length === 0, `空态「${c.name}」不抛异常且提示正确`, bad);
   } catch (err) {
     ok(false, `空态「${c.name}」抛出异常`, [String(err && err.message || err)]);
   }
@@ -379,6 +450,23 @@ if (T) {
   ok(T.snapUnitPrice({ unit_price: 0 }).value === 0
      && T.snapUnitPrice({ unit_price: 0 }).snapped === false,
      'snapUnitPrice 零单价不吸附');
+
+  const usageRows = [
+    { bill_start: '2026-08-01', platform: 'P', model: 'A', tokens: 100, cost: 10 },
+    { bill_start: '2026-08-02', platform: 'P', model: 'A', tokens: 200, cost: 20 },
+    { bill_start: '2026-08-01', platform: 'P', model: 'B', tokens: 400, cost: 5 },
+    { bill_start: '2026-08-01', platform: 'P', model: 'S', tokens: 2, cost: 99, unit: 'call' },
+  ];
+  const byTokens = T.dailyUsageGroups(usageRows, 'tokens');
+  ok(byTokens.length === 2 && byTokens[0].label === 'P · B'
+     && byTokens[1].daily.get('2026-08-02').tokens === 200
+     && !byTokens.some(g => g.label.includes('S')),
+     'dailyUsageGroups 按 token 降序、按日累计并排除按次计费行',
+     [JSON.stringify(byTokens.map(g => ({ label: g.label, total: g.tokenTotal })))]);
+  const byCost = T.dailyUsageGroups(usageRows, 'cost');
+  ok(byCost.length === 2 && byCost[0].label === 'P · A' && byCost[1].label === 'P · B',
+     'dailyUsageGroups 按费用降序 (切指标时重排)',
+     [JSON.stringify(byCost.map(g => ({ label: g.label, total: g.costTotal })))]);
 
   ok(T.isCallRow({ unit: 'call' }) === true && T.isCallRow({ unit: 'token' }) === false,
      'isCallRow 按 unit 识别按次计费行');

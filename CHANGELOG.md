@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ### Added
 - 新增硅基流动（SiliconFlow）账单导入预设：从计费项解析模型与输入 / 输出 / 缓存输入类型，K tokens 用量换算为 tokens，单价换算为元/百万 tokens，金额取账单实付
 - 免费文本模型的通用计费项 `free-text-model.online` 映射为 `Hy-MT-7B`，用量按天聚合
+- Paratera 预设补充 `Hy4-Flash` → `Hy-4-Flash` 模型名映射与官方单价表
 - 支持平台原始导出文件自动识别展开：硅基流动的紧凑时间戳文件名、Paratera 的中文导出名（内容可能为 xlsx）、DeepSeek 的 zip 包
 - 命令行导入支持新账单替换同平台日期重叠的旧账单，部分重叠按 key 合并，提供 `--dry-run` 预检
 - 网页搜索 / 网页抓取按次计费（`unit=call`）导入与报告展示

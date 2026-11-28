@@ -1,0 +1,34 @@
+<!--
+维护规则：
+- 本文件遵循 Keep a Changelog 1.1.0 与 Semantic Versioning 2.0.0。
+- [未发布] 在最上面；已发布版本按新到旧排列，必须带日期（YYYY-MM-DD）。
+- 只记录用户可见的改动，分组为 Added / Changed / Deprecated / Removed / Fixed / Security，只显示非空分组。
+- 发布时：把 [未发布] 改为“[X.Y.Z] - 日期”，再在最上面新建空的 [未发布]，并补版本对比链接。
+- 因严重 bug 撤下的版本标 [YANKED]，不要删掉条目。
+- 版本号不带 v，git tag 带 v；compare 链接里的版本号与实际 tag 名逐字一致。
+- fork 仓库（可选）：用 +fork.N 时，N 是构建元数据，不参与优先级比较；换上游基线时 N 重置为 1。
+- fork 仓库（可选）：改动被上游收录后，原条目加删除线并注明收录版本、日期、PR 号；可加「上游收录情况」小节汇总。
+-->
+
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
+
+## [未发布]
+
+## [0.1.0] - 2026-11-28
+
+### Added
+- 新增硅基流动（SiliconFlow）账单导入预设：从计费项解析模型与输入 / 输出 / 缓存输入类型，K tokens 用量换算为 tokens，单价换算为元/百万 tokens，金额取账单实付
+- 免费文本模型的通用计费项 `free-text-model.online` 映射为 `Hy-MT-7B`，用量按天聚合
+- 支持平台原始导出文件自动识别展开：硅基流动的紧凑时间戳文件名、Paratera 的中文导出名（内容可能为 xlsx）、DeepSeek 的 zip 包
+- 命令行导入支持新账单替换同平台日期重叠的旧账单，部分重叠按 key 合并，提供 `--dry-run` 预检
+- 网页搜索 / 网页抓取按次计费（`unit=call`）导入与报告展示
+- 单文件自包含 HTML 报告：筛选、汇总卡片、使用趋势 / 模型对比 / 每日用量变化 / 均价趋势图表、明细表与明暗主题
+- `pixi run check-report` 校验报告图表的数据口径
+
+[未发布]: <https://github.com/llql1211/APILedger/compare/v0.1.0...HEAD>
+[0.1.0]: <https://github.com/llql1211/APILedger/releases/tag/v0.1.0>

@@ -63,11 +63,12 @@ MODEL_MAP = {
     "DeepSeek-V4-Pro":   "DeepSeek-V4-Pro",
     "DeepSeek-V4.1-Flash": "DeepSeek-V4.1-Flash",
     "DeepSeek-V4.1-Flash-1017": "DeepSeek-V4.1-Flash-1017",
+    "GLM-5":             "GLM-5",
+    "Hy4-Flash":         "Hy-4-Flash",
+    "Kimi-K2.5":         "Kimi-K2.5",
     "Qwen3.5-122B-A10B": "Qwen3.5-122B-A10B",
     "Qwen3.5-35B-A3B":   "Qwen3.5-35B-A3B",
     "Qwen3.6-Plus":      "Qwen3.6-Plus",
-    "Kimi-K2.5":         "Kimi-K2.5",
-    "GLM-5":             "GLM-5"
 }
 
 # type/tokens 明细列: 2026-10 起 "配置描述" 更名为 "规格", 按顺序取第一个非空单元格
@@ -123,6 +124,11 @@ PRICING = {
         "history": [
             {"until": "2026-09-07", "input_hit": 0.115, "input_miss": 0.40, "output": 1.40},
             {"until": "2099-12-31", "input_hit": 0.23, "input_miss": 0.80, "output": 2.80},
+        ],
+    },
+    "Hy-4-Flash": {
+        "history": [
+            {"until": "2099-12-31", "input_hit": 0.01, "input_miss": 0.25, "output": 1.00},
         ],
     },
     "Kimi-K2.5": {"input_hit": 0.80, "input_miss": 4.00, "output": 21.00},

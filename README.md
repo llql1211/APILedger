@@ -6,7 +6,7 @@ API 账单数据管理与可视化工具（命令行导入 + 自包含 HTML 报�
 
 1. **放入账单**：将 API 平台的账单文件放入 `data/input/`
    - 支持已重命名的 `.csv` / `.xlsx`（`平台_YYYY-MM-DD_YYYY-MM-DD.csv`）
-   - 也支持平台后台直接下载的原始文件：Paratera 的 `明细账单_..._按扣费周期.csv`（实际可能是 xlsx）、DeepSeek 的 `usage_data_YYYY-MM-DD_YYYY-MM-DD.zip`
+   - 也支持平台后台直接下载的原始文件：Paratera 的 `明细账单_..._按扣费周期.csv`（实际可能是 xlsx）、DeepSeek 的 `usage_data_YYYY-MM-DD_YYYY-MM-DD.zip`、硅基流动的 `bills_..._bet_..._<14位时间戳>_<14位时间戳>.csv`
    - 原始文件由预设自动展开、选出正确的 CSV 并重命名，再进入正常导入流程
 2. **运行主程序**：`pixi run start`（等价于 `pixi run python src/main.py`）
    - 自动扫描并导入 `input/` 中的所有账单文件
@@ -117,6 +117,7 @@ DeepSeek 是含两个 CSV 的 zip。预设可实现可选的 `prepare_input(ctx)
 | :--- | :--- | :--- |
 | Paratera | `明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv`（可能是 xlsx） | 校验表头后重命名为 `paratera_2026-11-01_2026-11-06.csv` |
 | DeepSeek | `usage_data_2026-11-01_2026-11-07.zip`（含 `cost-*.csv` 与 `amount-*.csv`） | 按表头选 `amount-*.csv`（含 `price`/`amount` 用量明细），重命名为 `deepseek_2026-11-01_2026-11-06.csv`；`cost-*.csv` 只有汇总金额，不导入 |
+| 硅基流动 | `bills_<id>_bet_<id>_20261101000000_20261130235959.csv` | 按表头识别后只取文件名时间戳的日期部分，重命名为 `siliconflow_2026-11-01_2026-11-30.csv` |
 
 展开前的原始文件保存在 `data/raw/`，规范文件导入后归档到 `data/archive/`。
 
@@ -179,6 +180,7 @@ APILedger/
 ├── presets/                    # 平台导入预设 (每平台一个 .py 文件, 属于代码)
 │   ├── deepseek.py
 │   ├── paratera.py
+│   ├── siliconflow.py
 │   └── _template.py            # 预设模板 (新建平台时复制参考)
 ├── tests/                      # pytest 测试套件
 │   └── fixtures/               # 测试用账单样本 (generate_test_data.py 生成)

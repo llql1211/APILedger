@@ -1,0 +1,55 @@
+name: Release
+
+# 推送 v* 标签时，按 CHANGELOG.md 中对应版本的段落创建 GitHub Release。
+# CHANGELOG.md 里没有该版本段或段内容为空时直接失败，避免发出空说明的版本。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract changelog section for ${{ github.ref_name }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["TAG"]
+          version = tag[1:] if tag.startswith("v") else tag
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          match = re.search(
+              r"^## \[" + re.escape(version) + r"\][^\n]*\n(.*?)(?=^## |\Z)",
+              text, re.MULTILINE | re.DOTALL,
+          )
+          if not match:
+              raise SystemExit(f"CHANGELOG.md 中没有 [{version}] 段，终止发布")
+
+          # 去掉段尾的版本对比链接定义，它们不是发布说明正文
+          body = re.sub(r"(?m)^\[[^\]]+\]:\s*<[^>]+>\s*$", "", match.group(1)).strip()
+          if not body:
+              raise SystemExit(f"[{version}] 段内容为空，终止发布")
+
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "release_notes.md"
+          out.write_text(body + "\n", encoding="utf-8")
+          print(f"已提取 [{version}] 的发布说明：{len(body)} 字符")
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          NOTES_FILE: ${{ runner.temp }}/release_notes.md
+        run: gh release create "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"

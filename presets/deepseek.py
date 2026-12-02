@@ -10,10 +10,11 @@
   - 账单日期: 新版取 start_time_iso 的日期部分 (ISO 8601, 带 +08:00)，
     按账单所在时区的自然日聚合; 旧版 utc_date 是 yyyymmdd (如 20260621)，需转 ISO
   - name 是新版的计费项名: token 行与 model 同值, 工具调用行是工具名
-    (如 server-tool-search / server-tool-fetch)
-  - 网页搜索/抓取行: type=function_call, price 是每次请求单价, amount 是调用次数
-    (并非 tokens), 按次计费导入 (unit=call), 类型显示为 网页搜索 / 网页抓取
-    (官方价 5 元 / 1000 次 = 0.005 元/次, 以账单 price 为准)
+    (如 tool-fetch / tool-search / tools-ocr; 旧账单前缀可能是 server-tool-)
+  - 按次计费行: type=function_call, price 是每次请求单价, amount 是调用次数
+    (并非 tokens), 按次计费导入 (unit=call), 类型显示为 网页搜索 / 网页抓取 / OCR识别
+    (官方价: 搜索/抓取 5 元 / 1000 次 = 0.005 元/次, OCR 1.5 元 / 1000 次 = 0.0015 元/次;
+     统一以账单 price 为准, 新增按次计费项只需在 TOOL_TYPE_KEYWORDS 加关键词)
   - price 是每 token 单价 (如 0.00000002)，非金额
   - amount 是 token 数 (工具调用行是调用次数)
   - type 是英文 (input_cache_hit_tokens 等)，需翻译
@@ -63,15 +64,17 @@ TYPE_MAP = {
 
 # 跳过的非 token 计费行 (不导入, 见 parse_row):
 #   request_count  调用量, 无单价
-# function_call (网页搜索/抓取) 不再跳过: 按次计费导入, 类型见 TOOL_TYPE_KEYWORDS
+# function_call (网页搜索/抓取/OCR) 不再跳过: 按次计费导入, 类型见 TOOL_TYPE_KEYWORDS
 SKIP_TYPES = {"request_count"}
 
-# 工具调用行 (type=function_call) 的工具名关键词 → 标准类型。
-# 官方账单 name 形如 server-tool-search / server-tool-fetch, 按关键词归并;
-# 未识别的工具调用行仍跳过 (amount 可能是次数, 但口径未知)。
+# 按次计费行 (type=function_call) 的计费项名关键词 → 标准类型。
+# 官方账单 name 形如 tool-search / tool-fetch / tools-ocr (旧版可能带 server- 前缀),
+# 按关键词归并; 未识别的调用行仍跳过 (amount 可能是次数, 但口径未知)。
+# 新增按次计费项只需在这里加一行, 无需改引擎 / 数据库 / 报告代码。
 TOOL_TYPE_KEYWORDS = (
     ("search", "网页搜索"),
     ("fetch", "网页抓取"),
+    ("ocr", "OCR识别"),
 )
 FUNCTION_CALL = "function_call"
 
@@ -167,7 +170,7 @@ def _normalize_bill_date(mapped_row: dict) -> None:
 
 
 def _tool_type(raw_row: dict, mapped_row: dict) -> str | None:
-    """识别网页搜索/抓取行: 按 name (新版) 或 type (兼容直接给 web_search) 的关键词判定。"""
+    """识别按次计费行 (搜索/抓取/OCR): 按 name (新版) 或 type 的关键词判定。"""
     hint = (
         str(raw_row.get("name", "")) + " " + str(mapped_row.get("type", ""))
     ).lower()
@@ -179,7 +182,7 @@ def _tool_type(raw_row: dict, mapped_row: dict) -> str | None:
 
 def _parse_tool_row(raw_row: dict, mapped_row: dict) -> dict | None:
     """
-    按次计费的工具调用行 (网页搜索 / 网页抓取):
+    按次计费的工具调用行 (网页搜索 / 网页抓取 / OCR识别):
       - amount 是调用次数, price 是每次单价 → cost = price * amount
       - unit=call, unit_price 保持元/次 (不换算成 1M tokens)
       - 模型名取账单 name (如 server-tool-search), 便于在明细里定位来源
@@ -204,7 +207,7 @@ def _parse_tool_row(raw_row: dict, mapped_row: dict) -> dict | None:
 def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     """
     1. 跳过非 token 计费行 (SKIP_TYPES): request_count
-    2. 网页搜索/抓取 (function_call) 按次计费导入 (unit=call)
+    2. 搜索/抓取/OCR (function_call) 按次计费导入 (unit=call)
     3. 账单日期统一成 ISO 日期 (yyyy-mm-dd):
        新版 start_time_iso 取日期部分 (2026-06-22T00:00:00+08:00 → 2026-06-22)
        旧版 utc_date 由 yyyymmdd 拆分 (20260621 → 2026-06-21)
@@ -214,7 +217,7 @@ def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     mapped_row:  COLUMN_MAPPING 已提取的字段
     返回合并后的 row, 或 None 跳过该行。
     """
-    # 网页搜索/抓取: amount 是调用次数, 按次计费 (unit=call)
+    # 按次计费项 (搜索/抓取/OCR): amount 是调用次数, 按次计费 (unit=call)
     raw_type = str(mapped_row.get("type", ""))
     if raw_type == FUNCTION_CALL or raw_type in ("web_search", "web_fetch"):
         return _parse_tool_row(raw_row, mapped_row)

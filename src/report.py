@@ -124,7 +124,7 @@ def _build_report_data(db: Database) -> Dict[str, Any]:
 
     summary = {
         "record_count": len(records),
-        # 总 Tokens 只统计 token 计量行; 网页搜索/抓取行存的是次数, 不混入
+        # 总 Tokens 只统计 token 计量行; 按次计费行存的是次数, 不混入
         "total_tokens": sum(
             int(r.get("tokens", 0) or 0)
             for r in records if normalize_unit(r.get("unit")) != UNIT_CALL
@@ -223,7 +223,7 @@ def unsnapped_price_groups(db: Database) -> list:
 
     groups: Dict[tuple, Dict[str, Any]] = {}
     for r in db.get_all(order_by="date ASC"):
-        # 按次计费行 (网页搜索/抓取) 的单价是元/次, 没有 1M tokens 价可吸附
+        # 按次计费行 (搜索/抓取/OCR) 的单价是元/次, 没有 1M tokens 价可吸附
         if normalize_unit(r.get("unit")) == UNIT_CALL:
             continue
         v = float(r.get("unit_price", 0.0) or 0.0)

@@ -7,7 +7,7 @@
  *         1. 五个图表容器都拿到了 ECharts option (脚本没崩、没改名)
  *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里五图同主题
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
- *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"搜索/抓取"次数曲线
+ *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"按次调用"曲线
  *         5. 每日用量: 按日堆叠柱, 模型固定按总 Token 排名 (与构成对比一致, 多的在下),
  *            切费用不重排, 两种指标的堆叠合计均与明细一致
  *         6. 均价曲线每个点都落在当日该模型原始单价范围 (含 5% 吸附容差) 内, 且不含按次计费行
@@ -47,6 +47,8 @@ if (scriptStart < 0) {
 const scriptBody = html.slice(scriptStart, html.lastIndexOf('</script>')).trim();
 
 const CHART_IDS = ['chart-trend', 'chart-model', 'chart-stack', 'chart-usage', 'chart-price'];
+// 趋势图第三曲线名 (所有按次计费项合计; 分类明细在 tooltip), 与 src/report.js 保持一致
+const CALL_SERIES = '按次调用';
 
 // ═══════════════════════════════════════════
 // 最小 DOM / ECharts 桩件
@@ -150,7 +152,7 @@ if (!ROWS.length) {
   ok(lightLabels.length > 0 && lightLabels.every(c => c === PALETTE.light.label),
      '浅色下数值标注沿用默认色 (加暗色不该改动浅色观感)', [`实际: ${lightLabels.join(', ')}`]);
 
-  // ── 趋势图: 费用柱 + Tokens 曲线 (+ 有按次计费行时的搜索/抓取次数曲线) ──
+  // ── 趋势图: 费用柱 + Tokens 曲线 (+ 有按次计费行时的按次调用曲线) ──
   const trendOpt = env.options['chart-trend'];
   if (!trendOpt) {
     ok(false, '趋势图未渲染, 无法校验序列类型');
@@ -165,24 +167,24 @@ if (!ROWS.length) {
     const expectTokens = ROWS.filter(r => r.unit !== 'call')
       .reduce((s, r) => s + Number(r.tokens || 0), 0);
     ok(Math.abs(sum(costS.data) - expectCost) < 0.01,
-       '趋势图费用柱合计 = 全部记录费用 (含搜索/抓取)',
+       '趋势图费用柱合计 = 全部记录费用 (含按次计费项)',
        [`实际 ${sum(costS.data)} / 期望 ${expectCost}`]);
     ok(sum(tokenS.data) === expectTokens,
-       '趋势图 Tokens 曲线合计 = token 计量行 (不含搜索/抓取次数)',
+       '趋势图 Tokens 曲线合计 = token 计量行 (不含调用次数)',
        [`实际 ${sum(tokenS.data)} / 期望 ${expectTokens}`]);
 
     const callRows = ROWS.filter(r => r.unit === 'call');
-    const callS = byName('搜索/抓取');
+    const callS = byName(CALL_SERIES);
     if (callRows.length) {
       const expectCalls = callRows.reduce((s, r) => s + Number(r.tokens || 0), 0);
       ok(!!(callS && callS.type === 'line' && callS.yAxisIndex === 2),
-         '有搜索/抓取记录时, 趋势图含独立次数曲线 (第三 Y 轴)',
+         '有按次计费记录时, 趋势图含独立调用曲线 (第三 Y 轴)',
          [`实际: ${JSON.stringify(callS && { type: callS.type, yAxisIndex: callS.yAxisIndex })}`]);
       ok(!!callS && sum(callS.data) === expectCalls,
-         '搜索/抓取曲线合计 = 调用次数', [`实际 ${callS && sum(callS.data)} / 期望 ${expectCalls}`]);
+         '按次调用曲线合计 = 全部按次计费项调用次数', [`实际 ${callS && sum(callS.data)} / 期望 ${expectCalls}`]);
       ok((trendOpt.yAxis || []).length === 3, '趋势图有三个 Y 轴 (费用 / Tokens / 次数)');
     } else {
-      ok(!callS, '无搜索/抓取记录时不添加空的次数曲线');
+      ok(!callS, '无按次计费记录时不添加空的调用曲线');
     }
 
     // 其他图表不应混入按次计费行: 至少模型对比的类目里不出现纯工具模型
@@ -191,7 +193,7 @@ if (!ROWS.length) {
     );
     const modelCats = ((env.options['chart-model'] || {}).yAxis || {}).data || [];
     const leakedModels = modelCats.filter(m => callOnlyModels.has(m));
-    ok(leakedModels.length === 0, '模型对比图不包含按次计费的搜索/抓取模型', leakedModels);
+    ok(leakedModels.length === 0, '模型对比图不包含按次计费模型', leakedModels);
   }
 
   // ── 每日模型用量: 按日堆叠柱, 模型按总 Token 排名 (与构成对比一致, 多的在底层) ──

@@ -18,7 +18,7 @@ APILedger - SQLite 数据库管理
 
   计量单位: unit=token (默认, tokens 为 token 数, unit_price 元/百万tokens)
             unit=call (按次计费, tokens 为次数, unit_price 元/次;
-                       如 DeepSeek 网页搜索/抓取)
+                       如 DeepSeek 网页搜索/网页抓取/OCR识别)
 """
 
 import os

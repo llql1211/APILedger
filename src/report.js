@@ -119,8 +119,11 @@ function fmtTokensM(v) { return (Number(v) / 1e6).toLocaleString('zh-CN', { mini
 // 表格之外的 tokens 展示统一用 M; 费用保留 4 位 (表格内明细用)
 function fmtMetric(v, metric) { return metric === 'cost' ? fmtCost(v) : fmtTokensM(v); }
 
-// 按次计量行 (网页搜索 / 网页抓取): tokens 列是调用次数, unit_price 是元/次
+// 按次计量行 (网页搜索 / 网页抓取 / OCR ...): tokens 列是调用次数, unit_price 是元/次
 function isCallRow(row) { return !!row && row.unit === 'call'; }
+
+// 趋势图第三曲线: 所有按次计费项合计为一条线, 分类明细放 tooltip, 不再增加序列 / 坐标轴
+const CALL_SERIES = '按次调用';
 
 // 数轴美观刻度: interval 取 1/2/5×10^n 且 ≥ v/steps, max 为 interval 的整数倍且 ≥ v。
 // 上限贴近最长条的值, 刻度尽量为整数 (如 v=45.2 → interval 10, max 50)
@@ -250,7 +253,7 @@ function aggregateByDate(rows, valueKey) {
 function typeStackGroups(rowsArg) {
   const map = new Map();  // label -> { label, tokens: Map, cost: Map, tokenTotal, costTotal, priceCost, priceSeq }
   // 按日期升序: 单价序列要按时间先后记录各档价格 (恒定一档 / 调价多档)
-  // 网页搜索/抓取按次计费, 没有 1M tokens 口径 → 不进入构成对比
+  // 按次计费项没有 1M tokens 口径 → 不进入构成对比
   const rows = [...(rowsArg || filtered)]
     .filter(r => !isCallRow(r))
     .sort((a, b) => String(a.bill_start).localeCompare(String(b.bill_start)));
@@ -379,7 +382,7 @@ function getChart(id, el) {
 // ═══════════════════════════════════════════
 function renderSummary() {
   const totalCost = filtered.reduce((s, r) => s + Number(r.cost || 0), 0);
-  // 总 Tokens 只含 token 计量行; 网页搜索/抓取行的 tokens 列是调用次数
+  // 总 Tokens 只含 token 计量行; 按次计费行的 tokens 列是调用次数
   const totalTokens = filtered.reduce((s, r) => s + (isCallRow(r) ? 0 : Number(r.tokens || 0)), 0);
   const models = new Set(filtered.filter(r => !isCallRow(r)).map(r => r.model).filter(Boolean));
   const platforms = new Set(filtered.map(r => r.platform).filter(Boolean));
@@ -398,7 +401,7 @@ function renderSummary() {
 }
 
 // ═══════════════════════════════════════════
-// 趋势图: 费用柱 + Tokens 曲线 + 网页搜索/抓取次数曲线 (日/周/月)
+// 趋势图: 费用柱 + Tokens 曲线 + 按次调用曲线 (日/周/月)
 // ═══════════════════════════════════════════
 function renderTrend() {
   const el = document.getElementById('chart-trend');
@@ -406,12 +409,28 @@ function renderTrend() {
   const chart = getChart('trend', el);
   if (!chart) return;
 
-  // 费用含全部行 (网页搜索/抓取也是真实支出); Tokens 与次数分别只统计各自计量行
+  // 费用含全部行 (按次计费项也是真实支出); Tokens 与次数分别只统计各自计量行
   const tokenRows = filtered.filter(r => !isCallRow(r));
   const callRows = filtered.filter(isCallRow);
   const cost = periodSum(filtered, 'cost', trendGran);
   const tokens = periodSum(tokenRows, 'tokens', trendGran);
   const calls = periodSum(callRows, 'tokens', trendGran);
+
+  // 按次调用的分类明细 (搜索 / 抓取 / OCR / 图片生成 ...) 只在 tooltip 展示, 不新增曲线或坐标轴
+  // 同时记次数与金额: 生图这类「次数少但金额高」的项不会被次数曲线淹没
+  const callBreakdown = new Map();   // 时段 → Map(类型 → {n, cost})
+  for (const r of callRows) {
+    const d = String(r.bill_start || '').slice(0, 10);
+    if (!d) continue;
+    const k = periodKey(new Date(d + 'T00:00:00'), trendGran);
+    if (!callBreakdown.has(k)) callBreakdown.set(k, new Map());
+    const sub = callBreakdown.get(k);
+    const t = r.type || '(未分类)';
+    const cur = sub.get(t) || { n: 0, cost: 0 };
+    cur.n += Number(r.tokens || 0);
+    cur.cost += Number(r.cost || 0);
+    sub.set(t, cur);
+  }
 
   // 三个序列的周期并集 (某个序列在周期内无数据时补 0)
   const keys = [...new Set([...cost.keys, ...tokens.keys, ...calls.keys])].sort();
@@ -443,7 +462,7 @@ function renderTrend() {
   ];
   if (hasCalls) {
     series.push({
-      name: '搜索/抓取', type: 'line', yAxisIndex: 2, data: callVals,
+      name: CALL_SERIES, type: 'line', yAxisIndex: 2, data: callVals,
       connectNulls: true, smooth: true, symbol: 'circle', symbolSize: 9, clip: false,
       lineStyle: { width: 2, color: P.call },
       itemStyle: { color: P.call },
@@ -462,9 +481,21 @@ function renderTrend() {
         let s = params[0].axisValue;
         for (const p of params) {
           if (p.value == null) continue;
-          const v = p.seriesName === '费用' ? fmtCost(p.value)
-                  : p.seriesName === '搜索/抓取' ? fmtNum(p.value) + ' 次'
-                  : fmtTokensM(p.value);
+          let v;
+          if (p.seriesName === '费用') {
+            v = fmtCost(p.value);
+          } else if (p.seriesName === CALL_SERIES) {
+            v = fmtNum(p.value) + ' 次';
+            const sub = callBreakdown.get(p.axisValue);
+            if (sub && sub.size > 1) {
+              const parts = [...sub.entries()].sort((a, b) => b[1].n - a[1].n)
+                .map(([t, x]) => t + ' ' + fmtNum(x.n) + ' 次' + (x.cost ? ' / ' + fmtCost(x.cost) : ''))
+                .join(' · ');
+              v += ` <span style="color:${P.note}">(${parts})</span>`;
+            }
+          } else {
+            v = fmtTokensM(p.value);
+          }
           s += '<br>' + p.marker + ' ' + p.seriesName + ': ' + v;
         }
         return s;
@@ -483,7 +514,7 @@ function renderTrend() {
 function renderModelBar() {
   const el = document.getElementById('chart-model');
   if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
-  // 网页搜索/抓取按次计费, 不参与模型构成对比
+  // 按次计费项不参与模型构成对比
   const tokenRows = filtered.filter(r => !isCallRow(r));
   if (!tokenRows.length) { showEmpty(el, '当前筛选无 Tokens 数据'); return; }
   const chart = getChart('model', el);
@@ -702,7 +733,7 @@ function renderUsageTrend() {
 function renderAvgPrice() {
   const el = document.getElementById('chart-price');
   if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
-  // 网页搜索/抓取是元/次, 与元/1M tokens 不同口径 → 不参与均价图
+  // 按次计费项是元/次, 与元/1M tokens 不同口径 → 不参与均价图
   const tokenRows = filtered.filter(r => !isCallRow(r));
   if (!tokenRows.length) { showEmpty(el, '当前筛选无 Tokens 数据'); return; }
 

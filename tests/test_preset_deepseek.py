@@ -41,8 +41,10 @@ class TestParseRow:
         assert row["bill_start"] == "2026-06-21"
 
     def test_request_count_skipped(self, deepseek):
+        # 新版账单里 OCR 的 request_count 行与 function_call 行相邻, 仍整行跳过
         row = deepseek.parse_row(
-            {}, {"type": "request_count", "bill_start": "2026-06-22T00:00:00+08:00"}
+            {"name": "tools-ocr"},
+            {"type": "request_count", "bill_start": "2026-06-22T00:00:00+08:00"},
         )
         assert row is None
 
@@ -71,6 +73,21 @@ class TestParseRow:
         assert row["unit"] == "call"
         assert row["tokens"] == 3
         assert row["cost"] == pytest.approx(0.015)
+
+    def test_function_call_ocr_imported_as_call(self, deepseek):
+        """新增的 OCR 计费项 (tools-ocr): 0.0015 元/次, 不按 1M tokens 换算"""
+        row = deepseek.parse_row(
+            {"name": "tools-ocr"},
+            {"type": "function_call", "model": "", "tokens": 7,
+             "unit_price": 0.0015, "bill_start": "2026-12-01T00:00:00+08:00"},
+        )
+        assert row["type"] == "OCR识别"
+        assert row["unit"] == "call"
+        assert row["tokens"] == 7
+        assert row["cost"] == pytest.approx(0.0105)
+        assert row["unit_price"] == pytest.approx(0.0015)  # 元/次
+        assert row["model"] == "tools-ocr"
+        assert row["bill_start"] == "2026-12-01"
 
     def test_unknown_function_call_skipped(self, deepseek):
         """未识别的工具调用口径未知, 继续跳过"""

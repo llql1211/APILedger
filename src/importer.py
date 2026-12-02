@@ -360,7 +360,7 @@ def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
     total_cost = sum(r["cost"] for r in parsed)
     print(f"     完成: {len(parsed)} 条 -> 平台 {len(platforms_set)} 个, 模型 {len(models_set)} 个, 类型 {len(types_set)} 个", flush=True)
     if total_calls:
-        print(f"     tokens: {total_tokens:,}, 网页工具调用: {total_calls:,} 次, 金额: {total_cost:.2f}", flush=True)
+        print(f"     tokens: {total_tokens:,}, 按次调用: {total_calls:,} 次, 金额: {total_cost:.2f}", flush=True)
     else:
         print(f"     tokens: {total_tokens:,}, 金额: {total_cost:.2f}", flush=True)
 

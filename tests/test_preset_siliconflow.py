@@ -1,4 +1,4 @@
-"""presets/siliconflow.py - 计费项解析、K tokens 换算、原始导出重命名"""
+"""presets/siliconflow.py - 新版导出 (模型名称 + 功能) 解析、K tokens 换算、原始导出重命名"""
 
 import pandas as pd
 import pytest
@@ -11,26 +11,22 @@ from presets import (
 )
 
 HEADERS = [
-    "计费周期", "费用流水ID", "费用发生时间", "计费项", "计费项原始用量",
-    "资源包抵扣用量", "资源包抵扣后余量", "用量单位", "计费项单价",
-    "计费金额", "折扣优惠金额", "代金券抵扣金额", "账单金额",
+    "时间周期", "模型名称", "功能", "原始用量", "资源包抵扣用量", "用量单位",
+    "单价", "折扣优惠金额", "代金券抵扣金额", "账单金额",
 ]
 
 
-def make_row(item="free-text-model.online.input-tokens", usage="0.146000",
+def make_row(model="tencent/Hunyuan-MT-7B", func="input-tokens", usage="0.092000",
              unit="K tokens", price="0.000000", cost="0.000000",
-             when="2026-11-27 23:08:00"):
+             when="2026-12-02 00:00:00"):
     return {
-        "计费周期": "2026-11-27 23:09:17",
-        "费用流水ID": "B202611272309170532000004165325_0",
-        "费用发生时间": when,
-        "计费项": item,
-        "计费项原始用量": usage,
+        "时间周期": when,
+        "模型名称": model,
+        "功能": func,
+        "原始用量": usage,
         "资源包抵扣用量": "0.000000",
-        "资源包抵扣后余量": usage,
         "用量单位": unit,
-        "计费项单价": price,
-        "计费金额": cost,
+        "单价": price,
         "折扣优惠金额": "0.000000",
         "代金券抵扣金额": "0.000000",
         "账单金额": cost,
@@ -51,55 +47,78 @@ def parse(siliconflow, raw, mapped=None):
 
 class TestParseRow:
     def test_input_tokens(self, siliconflow):
-        """0.146 K tokens → 146 tokens, 类型 输入, 模型取计费项前缀"""
-        row = parse(siliconflow, make_row(), {"bill_start": "2026-11-27 23:08:00"})
+        """0.092 K tokens → 92 tokens, 类型 输入, 模型取 模型名称 列"""
+        row = parse(siliconflow, make_row(), {"bill_start": "2026-12-02 00:00:00"})
         assert row is not None
-        assert row["model"] == "free-text-model.online"
+        assert row["model"] == "tencent/Hunyuan-MT-7B"
         assert row["type"] == "输入"
-        assert row["tokens"] == 146
-        assert row["bill_start"] == "2026-11-27"
+        assert row["tokens"] == 92
+        assert row["unit_price"] == 0.0
+        assert row["bill_start"] == "2026-12-02"
 
     def test_output_tokens(self, siliconflow):
-        raw = make_row(item="free-text-model.online.output-tokens", usage="0.122000")
-        row = parse(siliconflow, raw, {"bill_start": "2026-11-27 23:08:00"})
-        assert row["type"] == "输出" and row["tokens"] == 122
+        row = parse(siliconflow, make_row(func="output-tokens", usage="0.110000"))
+        assert row["type"] == "输出" and row["tokens"] == 110
 
-    @pytest.mark.parametrize("suffix,expect", [
+    @pytest.mark.parametrize("func,expect", [
         ("input-tokens", "输入"),
         ("output-tokens", "输出"),
         ("cache-input-tokens", "缓存输入"),
         ("cached-input-tokens", "缓存输入"),
         ("reasoning-tokens", "输出"),
     ])
-    def test_kind_classification(self, siliconflow, suffix, expect):
-        raw = make_row(item=f"some-model.{suffix}")
-        assert parse(siliconflow, raw)["type"] == expect
+    def test_function_classification(self, siliconflow, func, expect):
+        assert parse(siliconflow, make_row(func=func))["type"] == expect
 
     def test_model_with_slash_and_dot(self, siliconflow):
-        raw = make_row(item="deepseek-ai/DeepSeek-V4-Flash.input-tokens")
-        assert parse(siliconflow, raw)["model"] == "deepseek-ai/DeepSeek-V4-Flash"
+        """模型名原样交给 MODEL_MAP 之前, parse_row 不改动它"""
+        assert parse(siliconflow, make_row(
+            model="deepseek-ai/DeepSeek-V4-Flash"
+        ))["model"] == "deepseek-ai/DeepSeek-V4-Flash"
 
     def test_k_tokens_price_converted_to_per_million(self, siliconflow):
         """0.002 元/K tokens → 2 元/百万tokens"""
-        raw = make_row(usage="1.500000", unit="K tokens", price="0.002000")
-        row = parse(siliconflow, raw)
+        row = parse(siliconflow, make_row(usage="1.500000", price="0.002000"))
         assert row["tokens"] == 1500
         assert row["unit_price"] == pytest.approx(2.0)
 
     def test_raw_tokens_unit(self, siliconflow):
         """用量单位直接是 tokens 时不再乘 1000, 单价按 元/token ×1e6"""
-        raw = make_row(usage="1500", unit="tokens", price="0.000002")
-        row = parse(siliconflow, raw)
+        row = parse(siliconflow, make_row(usage="1500", unit="tokens", price="0.000002"))
         assert row["tokens"] == 1500
         assert row["unit_price"] == pytest.approx(2.0)
 
     def test_cost_and_empty_usage(self, siliconflow):
-        raw = make_row(usage="0.000000", cost="0.000000")
-        assert parse(siliconflow, raw)["tokens"] == 0
+        row = parse(siliconflow, make_row(usage="0.000000", cost="0.000000"))
+        assert row["tokens"] == 0
 
-    def test_non_token_item_skipped(self, siliconflow):
-        for item in ("free-asr-model.online.utf8-bytes", "garbage", "model.calls"):
-            assert parse(siliconflow, make_row(item=item)) is None
+    def test_image_cnt_imported_as_call(self, siliconflow):
+        """生图按张计费: 张数不乘 1000, unit=call, 单价 元/张, 实付取账单金额"""
+        row = parse(siliconflow, make_row(
+            model="Kwai-Kolors/Kolors", func="image-cnt", usage="2.000000",
+            unit="图片", price="0.500000", cost="1.000000",
+        ), {"bill_start": "2026-11-30 00:00:00", "cost": 1.0})
+        assert row["model"] == "Kwai-Kolors/Kolors"
+        assert row["type"] == "图片生成"
+        assert row["unit"] == "call"
+        assert row["tokens"] == 2
+        assert row["unit_price"] == pytest.approx(0.5)
+        assert row["cost"] == pytest.approx(1.0)
+        assert row["bill_start"] == "2026-11-30"
+
+    def test_image_cnt_cost_fallback_to_price_times_count(self, siliconflow):
+        """账单实付为 0 但单价非 0 时 (如资源包抵扣), 金额按 单价×张数 兜底"""
+        row = parse(siliconflow, make_row(
+            func="image-cnt", usage="3", unit="图片", price="0.200000", cost="0.000000"
+        ), {"cost": 0.0})
+        assert row["tokens"] == 3
+        assert row["cost"] == pytest.approx(0.6)
+        assert row["unit_price"] == pytest.approx(0.2)
+
+    def test_non_token_function_skipped(self, siliconflow):
+        """无法识别的功能项跳过, 不猜测口径"""
+        assert parse(siliconflow, make_row(func="audio-cnt")) is None
+        assert parse(siliconflow, make_row(func="")) is None
 
     def test_bad_date_left_to_importer(self, siliconflow):
         row = parse(siliconflow, make_row(), {"bill_start": ""})
@@ -108,29 +127,31 @@ class TestParseRow:
 
 class TestPresetContract:
     def test_match_headers(self, siliconflow):
-        for keyword in ("计费项", "计费项原始用量", "账单金额"):
+        for keyword in ("模型名称", "功能", "账单金额"):
             assert keyword in siliconflow.MATCH_HEADERS
 
     def test_defaults(self, siliconflow):
         assert siliconflow.DEFAULTS["platform"] == "SiliconFlow"
 
-    def test_free_model_alias(self, siliconflow):
-        """账单里的通用免费模型计费标识映射成实际调用的模型名"""
-        assert siliconflow.MODEL_MAP["free-text-model.online"] == "Hy-MT-7B"
+    def test_model_alias(self, siliconflow):
+        """新版显式模型名映射成统一展示名, 与既有报表保持一致"""
+        assert siliconflow.MODEL_MAP["tencent/Hunyuan-MT-7B"] == "Hy-MT-7B"
+        assert siliconflow.MODEL_MAP["Kwai-Kolors/Kolors"] == "Kolors"
+        assert siliconflow.MODEL_MAP["PaddlePaddle/PaddleOCR-VL-1.5"] == "PaddleOCR-VL-1.5"
 
     def test_detect_on_raw_and_canonical_filename(self, siliconflow):
         presets = load_all_presets()
         assert get_preset_name(detect_preset(
-            "siliconflow_2026-11-01_2026-11-30.csv", HEADERS, presets
+            "siliconflow_2026-12-01_2026-12-31.csv", HEADERS, presets
         )) == "siliconflow"
         # 表名命中但文件名不含关键词 → 未展开的原始导出不匹配, 需先 prepare_input
         assert detect_preset(
-            "bills_x_bet_y_20261101000000_20261130235959.csv", HEADERS, presets
+            "bills_x_bet_y_20261201000000_20261231235959.csv", HEADERS, presets
         ) is None
 
     def test_column_mapping(self, siliconflow):
         assert apply_column_mapping(siliconflow.COLUMN_MAPPING, HEADERS) == {
-            "bill_start": "费用发生时间",
+            "bill_start": "时间周期",
             "cost": "账单金额",
         }
 
@@ -155,40 +176,40 @@ class _PrepContext:
 class TestPrepareInput:
     def test_raw_export_renamed(self, siliconflow):
         ctx = _PrepContext(
-            "bills_d8t4no1719ns73btglh0_bet_yuoQmiDLGAUf_"
-            "20261101000000_20261130235959.csv",
+            "bills_d8t4no1719ns73btglh0_bet_CrtyLjAxPMKQ_"
+            "20261201000000_20261231235959.csv",
             [
-                make_row(when="2026-11-01 10:00:00"),
-                make_row(when="2026-11-27 23:08:00"),
+                make_row(when="2026-12-01 10:00:00"),
+                make_row(when="2026-12-02 00:00:00"),
             ],
         )
         assert siliconflow.prepare_input(ctx) == (
-            "/input/siliconflow_2026-11-01_2026-11-30.csv"
+            "/input/siliconflow_2026-12-01_2026-12-31.csv"
         )
         assert ctx.prepared[0] == ctx.path
 
     def test_filename_dates_used_directly(self, siliconflow):
         """规范名区段只取文件名的日期部分, 不受数据计费日影响 (不截断/不回退)"""
         ctx = _PrepContext(
-            "bills_x_bet_y_20261101000000_20261128235959.csv",
-            [make_row(when="2026-11-27 23:08:00")],
+            "bills_x_bet_y_20261201000000_20261228235959.csv",
+            [make_row(when="2026-12-02 00:00:00")],
         )
         assert siliconflow.prepare_input(ctx) == (
-            "/input/siliconflow_2026-11-01_2026-11-28.csv"
+            "/input/siliconflow_2026-12-01_2026-12-28.csv"
         )
 
     def test_data_bounds_when_no_filename_dates(self, siliconflow):
         ctx = _PrepContext(
             "export.csv",
-            [make_row(when="2026-11-02 10:00:00"), make_row(when="2026-11-06 10:00:00")],
+            [make_row(when="2026-12-02 10:00:00"), make_row(when="2026-12-06 10:00:00")],
         )
         assert siliconflow.prepare_input(ctx) == (
-            "/input/siliconflow_2026-11-02_2026-11-06.csv"
+            "/input/siliconflow_2026-12-02_2026-12-06.csv"
         )
 
     def test_canonical_name_not_handled(self, siliconflow):
         ctx = _PrepContext(
-            "siliconflow_2026-11-01_2026-11-30.csv", [make_row()]
+            "siliconflow_2026-12-01_2026-12-31.csv", [make_row()]
         )
         assert siliconflow.prepare_input(ctx) is None
 
@@ -199,37 +220,43 @@ class TestPrepareInput:
 
 class TestEndToEnd:
     def test_import_sample_rows(self, tmp_path):
-        """真实格式的两行免费模型账单 → 输入/输出各一条, tokens 正确换算"""
+        """新版账单: 输入/输出按 token, 生图按次 (unit=call), 模型名归一化"""
         from importer import parse_records_from_file
 
-        path = tmp_path / "siliconflow_2026-11-01_2026-11-30.csv"
+        path = tmp_path / "siliconflow_2026-12-01_2026-12-31.csv"
         pd.DataFrame([
-            make_row(item="free-text-model.online.output-tokens", usage="0.146000"),
-            make_row(item="free-text-model.online.input-tokens", usage="0.122000"),
+            make_row(func="input-tokens", usage="0.092000"),
+            make_row(func="output-tokens", usage="0.110000"),
+            make_row(model="Kwai-Kolors/Kolors", func="image-cnt",
+                     usage="1.000000", unit="图片", price="0.500000", cost="0.500000"),
         ], columns=HEADERS).to_csv(path, index=False, encoding="utf-8-sig")
 
         records = parse_records_from_file(str(path))
-        assert len(records) == 2
-        by_type = {r["type"]: r for r in records}
-        assert by_type["输入"]["tokens"] == 122
-        assert by_type["输出"]["tokens"] == 146
+        assert len(records) == 3
+        tokens = {r["type"]: r for r in records if r["unit"] == "token"}
+        assert {t: r["tokens"] for t, r in tokens.items()} == {"输入": 92, "输出": 110}
         assert all(r["platform"] == "SiliconFlow" for r in records)
-        assert all(r["model"] == "Hy-MT-7B" for r in records)
-        assert all(r["bill_start"] == "2026-11-27" for r in records)
-        assert all(r["unit"] == "token" for r in records)
+        assert all(r["bill_start"] == "2026-12-02" for r in records)
+
+        image = next(r for r in records if r["unit"] == "call")
+        assert image["model"] == "Kolors"
+        assert image["type"] == "图片生成"
+        assert image["tokens"] == 1
+        assert image["unit_price"] == pytest.approx(0.5)
+        assert image["cost"] == pytest.approx(0.5)
 
     def test_minute_level_rows_collapse_to_daily(self, tmp_path):
         """同一天不同时刻的用量按日合并, 不保留小时/分钟粒度"""
         from importer import parse_records_from_file
 
-        path = tmp_path / "siliconflow_2026-11-01_2026-11-30.csv"
+        path = tmp_path / "siliconflow_2026-12-01_2026-12-31.csv"
         pd.DataFrame([
-            make_row(when="2026-11-27 09:12:00", usage="0.100000"),
-            make_row(when="2026-11-27 23:08:00", usage="0.200000"),
+            make_row(when="2026-12-02 09:12:00", usage="0.100000"),
+            make_row(when="2026-12-02 23:08:00", usage="0.200000"),
         ], columns=HEADERS).to_csv(path, index=False, encoding="utf-8-sig")
 
         records = parse_records_from_file(str(path))
         assert len(records) == 1
-        assert records[0]["bill_start"] == "2026-11-27"
+        assert records[0]["bill_start"] == "2026-12-02"
         assert records[0]["type"] == "输入"
         assert records[0]["tokens"] == 300

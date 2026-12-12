@@ -24,9 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 硅基流动生图计费项 `image-cnt` 按张计入「图片生成」（`unit=call`，单价元/张），复用按次调用通道；曲线 tooltip 的分类明细同时显示各类型次数与金额
 - DeepSeek 账单支持新增的 OCR 识别按次计费项（`tools-ocr`，1.5 元 / 1000 次 = 0.0015 元/次）：复用 `unit=call` 机制导入为「OCR识别」，无需改数据库与报告代码
 - 使用趋势图的按次调用曲线在 tooltip 中显示搜索 / 抓取 / OCR 的分类次数明细
+- 硅基流动新版账单按 API Key 归属项目：取「API Key 描述」括号前的名称（如 `dsh(pk-w***epnwar)` → `dsh`），与 DeepSeek 预设的 `api_key_name` 口径一致
+- 硅基流动模型映射新增 `deepseek-ai/DeepSeek-V4.1-Flash` → `DeepSeek-V4.1-Flash-1017`，并补充该模型的官方单价表
 
 ### Changed
 - 使用趋势图「搜索/抓取」曲线更名为「按次调用」，汇总全部按次计费项，新增品类不再增加曲线与坐标轴
+- 硅基流动金额口径改为「账单金额」+「代金券抵扣金额」：代金券抵扣的用量计入总价，折扣优惠金额不计入；修复代金券全额抵扣时账单金额为 0、用量被记为免费的问题
 
 ## [0.1.0] - 2026-11-28
 

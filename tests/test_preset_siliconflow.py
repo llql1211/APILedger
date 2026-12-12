@@ -11,24 +11,29 @@ from presets import (
 )
 
 HEADERS = [
-    "时间周期", "模型名称", "功能", "原始用量", "资源包抵扣用量", "用量单位",
+    "时间周期", "API Key", "API Key 描述", "模型名称", "功能", "原始用量",
+    "资源包抵扣用量", "用量单位",
     "单价", "折扣优惠金额", "代金券抵扣金额", "账单金额",
 ]
 
 
 def make_row(model="tencent/Hunyuan-MT-7B", func="input-tokens", usage="0.092000",
              unit="K tokens", price="0.000000", cost="0.000000",
-             when="2026-12-02 00:00:00"):
+             when="2026-12-02 00:00:00",
+             api_key="5ad40e1a", api_key_desc="dsh(pk-w***epnwar)",
+             voucher="0.000000", discount="0.000000"):
     return {
         "时间周期": when,
+        "API Key": api_key,
+        "API Key 描述": api_key_desc,
         "模型名称": model,
         "功能": func,
         "原始用量": usage,
         "资源包抵扣用量": "0.000000",
         "用量单位": unit,
         "单价": price,
-        "折扣优惠金额": "0.000000",
-        "代金券抵扣金额": "0.000000",
+        "折扣优惠金额": discount,
+        "代金券抵扣金额": voucher,
         "账单金额": cost,
     }
 
@@ -40,7 +45,7 @@ def siliconflow():
 
 
 def parse(siliconflow, raw, mapped=None):
-    base = {"bill_start": "", "cost": 0.0}
+    base = {"bill_start": "", "project": "", "cost": 0.0}
     base.update(mapped or {})
     return siliconflow.parse_row(raw, base)
 
@@ -120,6 +125,37 @@ class TestParseRow:
         assert parse(siliconflow, make_row(func="audio-cnt")) is None
         assert parse(siliconflow, make_row(func="")) is None
 
+    @pytest.mark.parametrize("desc,expect", [
+        ("dsh(pk-w***epnwar)", "dsh"),
+        ("translate(sk-j***rlqxyc)", "translate"),
+        ("translate（pk-m***fxjaow）", "translate"),
+        ("dsh", "dsh"),
+        ("", ""),
+    ])
+    def test_project_from_api_key_description(self, siliconflow, desc, expect):
+        """项目取 API Key 描述括号前的 key 名称, 与 deepseek 的 api_key_name 口径一致"""
+        row = parse(siliconflow, make_row(), {"project": desc})
+        assert row["project"] == expect
+
+    def test_cost_includes_voucher(self, siliconflow):
+        """账单金额只是实付; 代金券抵扣的用量也是真实消耗, 要计入总价"""
+        row = parse(siliconflow, make_row(voucher="0.103512"), {"cost": 0.0})
+        assert row["cost"] == pytest.approx(0.103512)
+
+    def test_cost_excludes_discount(self, siliconflow):
+        """折扣优惠不计入总价: 没有代金券时实付即总价"""
+        row = parse(siliconflow, make_row(cost="0.500000", discount="0.100000"),
+                    {"cost": 0.5})
+        assert row["cost"] == pytest.approx(0.5)
+
+    def test_image_cnt_cost_includes_voucher(self, siliconflow):
+        """生图按次计费同样加回代金券抵扣"""
+        row = parse(siliconflow, make_row(
+            model="Kwai-Kolors/Kolors", func="image-cnt", usage="2.000000",
+            unit="图片", price="0.500000", cost="0.000000", voucher="0.300000",
+        ), {"cost": 0.0})
+        assert row["cost"] == pytest.approx(0.3)
+
     def test_bad_date_left_to_importer(self, siliconflow):
         row = parse(siliconflow, make_row(), {"bill_start": ""})
         assert row["bill_start"] == ""
@@ -138,6 +174,7 @@ class TestPresetContract:
         assert siliconflow.MODEL_MAP["tencent/Hunyuan-MT-7B"] == "Hy-MT-7B"
         assert siliconflow.MODEL_MAP["Kwai-Kolors/Kolors"] == "Kolors"
         assert siliconflow.MODEL_MAP["PaddlePaddle/PaddleOCR-VL-1.5"] == "PaddleOCR-VL-1.5"
+        assert siliconflow.MODEL_MAP["deepseek-ai/DeepSeek-V4.1-Flash"] == "DeepSeek-V4.1-Flash-1017"
 
     def test_detect_on_raw_and_canonical_filename(self, siliconflow):
         presets = load_all_presets()
@@ -152,6 +189,7 @@ class TestPresetContract:
     def test_column_mapping(self, siliconflow):
         assert apply_column_mapping(siliconflow.COLUMN_MAPPING, HEADERS) == {
             "bill_start": "时间周期",
+            "project": "API Key 描述",
             "cost": "账单金额",
         }
 
@@ -236,6 +274,7 @@ class TestEndToEnd:
         tokens = {r["type"]: r for r in records if r["unit"] == "token"}
         assert {t: r["tokens"] for t, r in tokens.items()} == {"输入": 92, "输出": 110}
         assert all(r["platform"] == "SiliconFlow" for r in records)
+        assert all(r["project"] == "dsh" for r in records)
         assert all(r["bill_start"] == "2026-12-02" for r in records)
 
         image = next(r for r in records if r["unit"] == "call")
@@ -244,6 +283,41 @@ class TestEndToEnd:
         assert image["tokens"] == 1
         assert image["unit_price"] == pytest.approx(0.5)
         assert image["cost"] == pytest.approx(0.5)
+
+    def test_voucher_counts_into_cost_end_to_end(self, tmp_path):
+        """账单金额 0 + 代金券抵扣 0.103512 → cost 0.103512, 单价仍取账单单价"""
+        from importer import parse_records_from_file
+
+        path = tmp_path / "siliconflow_2026-12-01_2026-12-31.csv"
+        pd.DataFrame([
+            make_row(model="deepseek-ai/DeepSeek-V4.1-Flash", usage="51.756000",
+                     price="0.002000", cost="0.000000", voucher="0.103512"),
+        ], columns=HEADERS).to_csv(path, index=False, encoding="utf-8-sig")
+
+        records = parse_records_from_file(str(path))
+        assert len(records) == 1
+        assert records[0]["cost"] == pytest.approx(0.103512)
+        assert records[0]["tokens"] == 51756
+        assert records[0]["unit_price"] == pytest.approx(2.0)
+        assert records[0]["model"] == "DeepSeek-V4.1-Flash-1017"
+
+    def test_api_key_project_and_deepseek_alias(self, tmp_path):
+        """项目按 API Key 描述拆分, deepseek 原始模型名映射到统一快照名"""
+        from importer import parse_records_from_file
+
+        path = tmp_path / "siliconflow_2026-12-01_2026-12-31.csv"
+        pd.DataFrame([
+            make_row(model="deepseek-ai/DeepSeek-V4.1-Flash", usage="0.100000",
+                     api_key_desc="dsh(pk-w***epnwar)"),
+            make_row(model="deepseek-ai/DeepSeek-V4.1-Flash", usage="0.200000",
+                     api_key_desc="translate(sk-j***rlqxyc)"),
+        ], columns=HEADERS).to_csv(path, index=False, encoding="utf-8-sig")
+
+        records = parse_records_from_file(str(path))
+        assert {(r["project"], r["model"], r["tokens"]) for r in records} == {
+            ("dsh", "DeepSeek-V4.1-Flash-1017", 100),
+            ("translate", "DeepSeek-V4.1-Flash-1017", 200),
+        }
 
     def test_minute_level_rows_collapse_to_daily(self, tmp_path):
         """同一天不同时刻的用量按日合并, 不保留小时/分钟粒度"""

@@ -1,8 +1,8 @@
 """硅基流动 (SiliconFlow) 账单导入预设（2026-12 起的新导出结构）。
 
 导出列:
-    时间周期, 模型名称, 功能, 原始用量, 资源包抵扣用量, 用量单位,
-    单价, 折扣优惠金额, 代金券抵扣金额, 账单金额
+    时间周期, API Key, API Key 描述, 模型名称, 功能, 原始用量,
+    资源包抵扣用量, 用量单位, 单价, 折扣优惠金额, 代金券抵扣金额, 账单金额
 
 关键点:
   - 模型与计费类型分列给出: 模型名称 (如 tencent/Hunyuan-MT-7B) 与
@@ -10,12 +10,14 @@
   - 用量单位是 "K tokens" (千 tokens): 原始用量 0.146 → 146 tokens;
     单价单位随用量单位走, "K tokens" 时是 元/K tokens, 需换算成标准的
     元/百万tokens (×1000)。
-  - 金额取「账单金额」(扣折扣/代金券后的实付), 资源包抵扣的行金额为 0 但用量仍导入。
+  - 金额取「账单金额」+「代金券抵扣金额」(即用量总价, 折扣优惠不计入);
+     没有代金券时实付即总价; 资源包抵扣的行金额为 0 但用量仍导入。
   - 生图功能项 (image-cnt / 图片) 是按张计费的模型调用: 按 unit=call 导入,
     类型记为 图片生成, tokens 列存张数 (不套 K tokens 倍数), 单价为 元/张;
     仍统一走「按次计费」通道, 不新增曲线或坐标轴。
   - 本预设只处理新版导出结构; 旧版「计费项」单列结构不再支持。
-  - 无 platform / project 列, 平台默认填 SiliconFlow, 项目留空。
+  - 无 platform 列, 平台默认填 SiliconFlow。
+  - 项目取「API Key 描述」括号前的名称 (如 dsh(pk-w***epnwar) → dsh), 与 DeepSeek 预设用 api_key_name 做项目的口径一致。
   - 平台原始导出文件名形如
         bills_<id>_bet_<id>_20261101000000_20261130235959.csv
     文件名里的 yyyymmddHHMMSS 时间戳只取日期部分 (20261101 → 2026-11-01),
@@ -35,6 +37,7 @@ MATCH_HEADERS = ["模型名称", "功能", "账单金额"]
 # 标准字段 → 原始列。用量/单价/类型/模型都在 parse_row 里解析, 这里只映射可直接取用的列。
 COLUMN_MAPPING = {
     "bill_start": ["时间周期"],
+    "project":    ["API Key 描述"],
     "cost":       ["账单金额"],
 }
 
@@ -50,14 +53,21 @@ COMPUTED = {}
 
 # 新版账单直接给出实际模型名, 这里只做展示名归一, 与既有报表里的模型名保持一致。
 MODEL_MAP = {
+    "deepseek-ai/DeepSeek-V4.1-Flash": "DeepSeek-V4.1-Flash-1017",
     "Kwai-Kolors/Kolors": "Kolors",
     "PaddlePaddle/PaddleOCR-VL-1.5": "PaddleOCR-VL-1.5",
-    "tencent/Hunyuan-MT-7B": "Hy-MT-7B"
+    "tencent/Hunyuan-MT-7B": "Hy-MT-7B",
 }
 
 # 不提供官方价格表: 本平台价格随模型/分时活动变化, 且免费模型单价为 0,
 # 避免用猜测的价格表污染 type 反推。type 已由账单功能直接给出。
-PRICING = {}
+PRICING = {
+    "DeepSeek-V4.1-Flash-1017": {
+        "history": [
+            {"until": "2099-12-31", "input_hit": 0.04, "input_miss": 2.00, "output": 8.00},
+        ],
+    },
+}
 
 # ── 解析用常量 ──────────────────────────────────────
 # 生图是按张计费的模型调用, 归入按次计费通道 (unit=call), 与搜索/抓取/OCR 同类
@@ -67,6 +77,7 @@ MODEL_COLUMN = "模型名称"
 FUNCTION_COLUMN = "功能"
 USAGE_COLUMN = "原始用量"
 PRICE_COLUMN = "单价"
+VOUCHER_COLUMN = "代金券抵扣金额"
 UNIT_COLUMN = "用量单位"
 BILL_START_COLUMN = "时间周期"
 
@@ -82,6 +93,9 @@ UNIT_SCALE = {
     "百万tokens":   1_000_000,
 }
 DEFAULT_SCALE = 1_000
+
+# 「API Key 描述」形如 dsh(pk-w***epnwar): 取括号前的名称作为项目 (兼容中英文括号)
+PROJECT_NAME_SPLIT_RE = re.compile(r"[（(]")
 
 # 文件名里的 yyyymmddHHMMSS 时间戳 (前后不接数字, 避免误切流水号)
 FILENAME_TIMESTAMP_RE = re.compile(r"(?<!\d)(\d{14})(?!\d)")
@@ -99,6 +113,12 @@ def _usage_scale(value) -> int:
     """按 "用量单位" 列返回单位对应的 token 倍数。"""
     unit = re.sub(r"\s+", " ", str(value or "").strip().lower())
     return UNIT_SCALE.get(unit, DEFAULT_SCALE)
+
+
+def _project_name(value) -> str:
+    """从「API Key 描述」取括号前的 key 名称; 无括号时原样返回。"""
+    name = str(value or "").strip()
+    return PROJECT_NAME_SPLIT_RE.split(name, maxsplit=1)[0].strip()
 
 
 def _classify_kind(kind: str):
@@ -124,10 +144,11 @@ def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     从 模型名称 + 功能 解析模型与类型, 按计量方式分两路:
       - token 行: 原始用量 × 单位倍数 → tokens, 单价换算成 元/百万tokens
       - 生图行:   原始用量就是张数 → tokens=张数, unit=call, 单价为 元/张
-    两路金额都取账单「账单金额」(实付); 生图行实付为 0 但单价非 0 时按 单价×张数 兜底。
+    两路金额都取「账单金额」+「代金券抵扣金额」(不含折扣优惠); 生图行金额为 0 但单价非 0 时按 单价×张数 兜底。
+    项目取「API Key 描述」列 (COLUMN_MAPPING 提取) 括号前的名称 (如 dsh)。
 
     raw_row:     CSV 原始行 {原始列名: 值}
-    mapped_row:  COLUMN_MAPPING 已提取的字段 (bill_start / cost)
+    mapped_row:  COLUMN_MAPPING 已提取的字段 (bill_start / project / cost)
     返回合并后的 row, 或 None 跳过该行 (无法识别的功能项)。
     """
     model = str(raw_row.get(MODEL_COLUMN) or "").strip()
@@ -140,15 +161,19 @@ def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
         return None
 
     mapped_row["model"] = model
+    mapped_row["project"] = _project_name(mapped_row.get("project"))
     mapped_row["type"] = typ
     usage = _to_float(raw_row.get(USAGE_COLUMN))
     price = _to_float(raw_row.get(PRICE_COLUMN))
+    # 「账单金额」只是实付部分, 代金券抵扣的用量也是真实消耗, 需加回才得到用量总价。
+    # 「折扣优惠金额」不计入: 没有代金券时实付即总价。
+    cost = _to_float(mapped_row.get("cost")) + _to_float(raw_row.get(VOUCHER_COLUMN))
+    mapped_row["cost"] = cost
 
     if typ == CALL_TYPE:
         # 生图: 按张计费的模型调用, 与搜索/抓取/OCR 同走 unit=call 通道。
         # 张数不套 K tokens 倍数, 单价保持 元/张 (不换算成 1M tokens)。
         count = int(round(usage))
-        cost = _to_float(mapped_row.get("cost"))
         if cost <= 0 and price > 0:
             cost = round(price * count, 6)
         mapped_row["unit"] = "call"

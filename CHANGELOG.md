@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ## [未发布]
 
+## [0.1.1] - 2026-12-12
+
 ### Added
 - 硅基流动预设改用 2026-12 起的新导出结构（`时间周期` / `模型名称` / `功能` / `原始用量` / `单价`），按功能后缀归类输入 / 输出 / 缓存输入；`tencent/Hunyuan-MT-7B` 映射为 `Hy-MT-7B`。旧版「计费项」单列结构不再支持
 - 硅基流动生图计费项 `image-cnt` 按张计入「图片生成」（`unit=call`，单价元/张），复用按次调用通道；曲线 tooltip 的分类明细同时显示各类型次数与金额
@@ -29,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ### Changed
 - 使用趋势图「搜索/抓取」曲线更名为「按次调用」，汇总全部按次计费项，新增品类不再增加曲线与坐标轴
+- 「模型 Token / 费用构成对比」tooltip 不再展示调价过程（`¥2.00→¥5.00`），改为在缓存输入 / 输入 / 输出各行末尾显示该类型加权均价（两位小数），并移除底部整行均价
+- Token 用量展示改为自适应单位（<1K 显示整数 / ≥1K 显示 1 位小数 K / ≥1M 显示 3 位小数 M），趋势与每日用量的纵轴刻度同步自适应
 - 硅基流动金额口径改为「账单金额」+「代金券抵扣金额」：代金券抵扣的用量计入总价，折扣优惠金额不计入；修复代金券全额抵扣时账单金额为 0、用量被记为免费的问题
 - 所有单价展示改为按「费用 / 用量」实时折算（元/百万 tokens），构成对比的单价与均价图不再吸附预设官方价；明细表新增「历史记录」标题
 - 账单只有单价没有金额时，单价作为预设内部临时字段参与计算后即丢弃，不再入库
@@ -40,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 明细表表头说明移除「单价 = 金额 / 用量实时折算（元/百万 tokens，按每天每种 token 聚合）」文案
 
 ### Fixed
-- 单价展示精度自适应：默认保留 2 位小数并吸附折算产生的微小误差（`2.0001` → `¥2.00`），`0.115` 这类真实三位单价保留 3 位；明细表与构成对比 tooltip 口径一致
+- 单价展示精度自适应：默认保留 2 位小数并吸附折算产生的微小误差（`2.0001` → `¥2.00`），`0.115` 这类真实三位单价保留 3 位；明细表单价单元格使用同一套精度规则
 
 ## [0.1.0] - 2026-11-28
 
@@ -54,5 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 单文件自包含 HTML 报告：筛选、汇总卡片、使用趋势 / 模型对比 / 每日用量变化 / 均价趋势图表、明细表与明暗主题
 - `pixi run check-report` 校验报告图表的数据口径
 
-[未发布]: <https://github.com/llql1211/APILedger/compare/v0.1.0...HEAD>
+[未发布]: <https://github.com/llql1211/APILedger/compare/v0.1.1...HEAD>
+[0.1.1]: <https://github.com/llql1211/APILedger/compare/v0.1.0...v0.1.1>
 [0.1.0]: <https://github.com/llql1211/APILedger/releases/tag/v0.1.0>

@@ -3,7 +3,7 @@ authors = ["llql1211 <1390116067@qq.com>"]
 channels = ["conda-forge"]
 name = "APILedger"
 platforms = ["win-64"]
-version = "0.1.0"
+version = "0.1.1"
 
 [tasks]
 # 日常入口: 导入 data/input 下新账单 (同平台日期重叠的旧账单被替换) 并生成报告

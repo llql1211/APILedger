@@ -147,22 +147,33 @@ function niceAxis(v, steps = 9) {
   return { max: Number(max.toFixed(10)), interval };
 }
 
+// 单价展示精度: 默认 2 位小数, 折算产生的微小误差自动吸附 (2.0001 → ¥2.00);
+// 只有第 3 位小数确实是有效数字时才保留 3 位 (0.115 → ¥0.115)。
+// 金额/用量折算的误差随价格量级放大, 容差取价格的 0.2% (下限 0.001),
+// 保证小额三位单价不被吞掉、大额单价的千分位噪声不误显示为有效数字。
+function fmtPrice(v) {
+  const n = Number(v) || 0;
+  const r2 = Math.round(n * 100) / 100;
+  const tol = Math.max(0.001, Math.abs(n) * 0.002);
+  const digits = Math.abs(n - r2) <= tol ? 2 : 3;
+  return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
 // 明细表单价单元格: 实时计算 (金额/用量, 元/百万 tokens); 按次计费行仍显示 "-"
 function priceCell(row) {
   if (isCallRow(row)) return '-';
   const v = effectiveUnitPrice(row);
   if (!v) return '-';
-  return '¥' + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  return fmtPrice(v);
 }
 
-// 单价序列 (按时间先后记录的各档单价): 恒定 → "¥2"; 期间调价 → "¥2→¥5";
+// 单价序列 (按时间先后记录的各档单价): 恒定 → "¥2.00"; 期间调价 → "¥2.00→¥5.00";
 // 档位过多时只标首尾, 避免 tooltip 过长
 function fmtRateSeq(seq) {
   if (!seq || !seq.length) return '';
-  const f = v => '¥' + Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 4 });
-  if (seq.length === 1) return f(seq[0]);
-  if (seq.length <= 3) return seq.map(f).join('→');
-  return f(seq[0]) + '→…→' + f(seq[seq.length - 1]);
+  if (seq.length === 1) return fmtPrice(seq[0]);
+  if (seq.length <= 3) return seq.map(fmtPrice).join('→');
+  return fmtPrice(seq[0]) + '→…→' + fmtPrice(seq[seq.length - 1]);
 }
 
 // ═══════════════════════════════════════════
@@ -1028,7 +1039,7 @@ if (typeof window !== 'undefined') {
   window.__reportTest = {
     bucketIndex, bucketType, isCallRow, effectiveUnitPrice,
     groupSum, aggregateByDate, periodKey, periodSum, typeStackGroups, dailyUsageGroups,
-    niceAxis, fmtRateSeq, priceCell,
+    niceAxis, fmtPrice, fmtRateSeq, priceCell,
     fmtNum, fmtCost, fmtCost2, fmtTokensM, fmtMetric,
   };
 }

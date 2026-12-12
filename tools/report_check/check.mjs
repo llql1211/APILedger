@@ -462,6 +462,15 @@ if (T) {
      && T.priceCell({ unit: 'call', tokens: 2, cost: 0.01 }) === '-',
      '单价按 费用/用量 实时折算, 按次计费行显示 -');
 
+  ok(T.fmtPrice(3) === '¥3.00'
+     && T.fmtPrice(2.0001) === '¥2.00'       // 折算噪声吸附到 2 位
+     && T.fmtPrice(0.115) === '¥0.115'       // 真实三位单价保留 3 位
+     && T.fmtPrice(0.114998) === '¥0.115'
+     && T.fmtPrice(2.001265) === '¥2.00',
+     '单价精度: 默认 2 位, 折算误差吸附, 0.115 保留 3 位',
+     [`3 → ${T.fmtPrice(3)}`, `2.0001 → ${T.fmtPrice(2.0001)}`,
+      `0.115 → ${T.fmtPrice(0.115)}`, `2.001265 → ${T.fmtPrice(2.001265)}`]);
+
   const usageRows = [
     { bill_start: '2026-08-01', platform: 'P', model: 'A', tokens: 100, cost: 10 },
     { bill_start: '2026-08-02', platform: 'P', model: 'A', tokens: 200, cost: 20 },

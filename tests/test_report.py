@@ -113,6 +113,13 @@ class TestBuildHtml:
         assert "'{b}: ¥{c} ({d}%)'" not in html
         assert html.count("fmtCost(p.value)") >= 1
 
+    def test_detail_table_note_and_price_precision(self, seeded_db):
+        """明细表不再解释单价折算口径; 单价改用自适应精度 fmtPrice"""
+        html = build_html(seeded_db)
+        assert "单价 = 金额 / 用量实时折算" not in html
+        assert "function fmtPrice" in html
+        assert "return fmtPrice(v);" in html
+
     def test_filter_fields_present(self, seeded_db):
         """筛选栏包含平台 / 项目 / 模型 / 类型下拉"""
         html = build_html(seeded_db)
@@ -147,7 +154,7 @@ class TestBuildHtml:
         assert html.index('id="chart-usage"') < html.index('id="chart-price"')
 
     def test_stack_tooltip_shows_unit_price(self, seeded_db):
-        """构成对比 tooltip: 各类型单价, 期间调价按 "¥2→¥5" 展示"""
+        """构成对比 tooltip: 各类型单价, 期间调价按 "¥2.00→¥5.00" 展示"""
         html = build_html(seeded_db)
         assert "function fmtRateSeq" in html
         assert "join('→')" in html

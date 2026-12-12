@@ -58,7 +58,7 @@ class TestParseRow:
         assert row["model"] == "tencent/Hunyuan-MT-7B"
         assert row["type"] == "输入"
         assert row["tokens"] == 92
-        assert row["unit_price"] == 0.0
+        assert "unit_price" not in row
         assert row["bill_start"] == "2026-12-02"
 
     def test_output_tokens(self, siliconflow):
@@ -81,24 +81,24 @@ class TestParseRow:
             model="deepseek-ai/DeepSeek-V4-Flash"
         ))["model"] == "deepseek-ai/DeepSeek-V4-Flash"
 
-    def test_k_tokens_price_converted_to_per_million(self, siliconflow):
-        """0.002 元/K tokens → 2 元/百万tokens"""
+    def test_k_tokens_usage_scaled(self, siliconflow):
+        """0.002 元/K tokens: 用量按 K→token 换算, 单价不入库"""
         row = parse(siliconflow, make_row(usage="1.500000", price="0.002000"))
         assert row["tokens"] == 1500
-        assert row["unit_price"] == pytest.approx(2.0)
+        assert "unit_price" not in row
 
     def test_raw_tokens_unit(self, siliconflow):
-        """用量单位直接是 tokens 时不再乘 1000, 单价按 元/token ×1e6"""
+        """用量单位直接是 tokens 时不再乘 1000"""
         row = parse(siliconflow, make_row(usage="1500", unit="tokens", price="0.000002"))
         assert row["tokens"] == 1500
-        assert row["unit_price"] == pytest.approx(2.0)
+        assert "unit_price" not in row
 
     def test_cost_and_empty_usage(self, siliconflow):
         row = parse(siliconflow, make_row(usage="0.000000", cost="0.000000"))
         assert row["tokens"] == 0
 
     def test_image_cnt_imported_as_call(self, siliconflow):
-        """生图按张计费: 张数不乘 1000, unit=call, 单价 元/张, 实付取账单金额"""
+        """生图按张计费: 张数不乘 1000, unit=call, 实付取账单金额"""
         row = parse(siliconflow, make_row(
             model="Kwai-Kolors/Kolors", func="image-cnt", usage="2.000000",
             unit="图片", price="0.500000", cost="1.000000",
@@ -107,7 +107,7 @@ class TestParseRow:
         assert row["type"] == "图片生成"
         assert row["unit"] == "call"
         assert row["tokens"] == 2
-        assert row["unit_price"] == pytest.approx(0.5)
+        assert "unit_price" not in row
         assert row["cost"] == pytest.approx(1.0)
         assert row["bill_start"] == "2026-11-30"
 
@@ -118,7 +118,6 @@ class TestParseRow:
         ), {"cost": 0.0})
         assert row["tokens"] == 3
         assert row["cost"] == pytest.approx(0.6)
-        assert row["unit_price"] == pytest.approx(0.2)
 
     def test_non_token_function_skipped(self, siliconflow):
         """无法识别的功能项跳过, 不猜测口径"""
@@ -281,11 +280,11 @@ class TestEndToEnd:
         assert image["model"] == "Kolors"
         assert image["type"] == "图片生成"
         assert image["tokens"] == 1
-        assert image["unit_price"] == pytest.approx(0.5)
+        assert "unit_price" not in image
         assert image["cost"] == pytest.approx(0.5)
 
     def test_voucher_counts_into_cost_end_to_end(self, tmp_path):
-        """账单金额 0 + 代金券抵扣 0.103512 → cost 0.103512, 单价仍取账单单价"""
+        """账单金额 0 + 代金券抵扣 0.103512 → cost 0.103512"""
         from importer import parse_records_from_file
 
         path = tmp_path / "siliconflow_2026-12-01_2026-12-31.csv"
@@ -298,7 +297,7 @@ class TestEndToEnd:
         assert len(records) == 1
         assert records[0]["cost"] == pytest.approx(0.103512)
         assert records[0]["tokens"] == 51756
-        assert records[0]["unit_price"] == pytest.approx(2.0)
+        assert "unit_price" not in records[0]
         assert records[0]["model"] == "DeepSeek-V4.1-Flash-1017"
 
     def test_api_key_project_and_deepseek_alias(self, tmp_path):

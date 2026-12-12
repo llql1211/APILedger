@@ -6,8 +6,8 @@ APILedger - 数据模型
 """
 
 # ── 计量单位 ──────────────────────────────────────
-# tokens: 按 token 计量 (unit_price = 元/百万tokens)
-# call:   按次计量 (unit_price = 元/次, tokens 列存调用次数; 如 DeepSeek 网页搜索/抓取)
+# tokens: 按 token 计量 (tokens 为 token 数)
+# call:   按次计量 (tokens 列存调用次数或张数; 如 DeepSeek 网页搜索/抓取)
 UNIT_TOKEN = "token"
 UNIT_CALL = "call"
 
@@ -26,6 +26,5 @@ STANDARD_FIELDS = [
     "type",
     "tokens",
     "cost",
-    "unit_price",
     "unit",
 ]

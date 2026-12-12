@@ -87,57 +87,6 @@ def _get_desc(raw_row: dict) -> str:
     return ""
 
 
-# 官方单价表 (元/百万tokens), 可选。供报告展示层"单价吸附":
-# 账单按请求取整导致计算单价微偏 (如 2.01), 与该账单日期生效的官方价
-# 相对误差 ≤2% 时, 报告按官方价显示。同一模型不同时段价格不同, 用 history
-# 表达 (until 为该时段截止日, 含当日, 语义与 type 反推一致)。各模型价格不同, 逐模型填写。
-#
-# PRICING = {
-#     "GLM-5": {
-#         "history": [
-#             {"until": "2026-08-31", "input_hit": 1.0, "input_miss": 3.0, "output": 9.0},
-#             {"until": "2099-12-31", "input_hit": 1.2, "input_miss": 3.5, "output": 10.0},
-#         ],
-#     },
-#     "Kimi-K2.5": {"input_hit": 1.0, "input_miss": 3.0, "output": 9.0},  # 无调价可不用 history
-# }
-
-PRICING = {
-    "DeepSeek-V4-Flash": {
-        "history": [
-            {"until": "2026-08-01", "input_hit": 0.20, "input_miss": 1.00, "output": 2.00},
-            {"until": "2099-12-31", "input_hit": 0.02, "input_miss": 1.00, "output": 2.00},
-        ],
-    },
-    "DeepSeek-V4-Flash-Vision-Exp": {"input_hit": 0.10, "input_miss": 3.00, "output": 9.00},
-    "DeepSeek-V4-Pro": {
-        "history": [
-            # {"until": "2026-06-07", "input_hit": 1.00, "input_miss": 12.00, "output": 24.00},
-            {"until": "2026-08-01", "input_hit": 1.00, "input_miss": 12.00, "output": 24.00},
-            {"until": "2099-12-31", "input_hit": 0.10, "input_miss": 12.00, "output": 24.00},
-        ],
-    },
-    "DeepSeek-V4.1-Flash": {"input_hit": 0.04, "input_miss": 2.00, "output": 8.00},
-    "DeepSeek-V4.1-Flash-1017": {"input_hit": 0.04, "input_miss": 2.00, "output": 8.00},
-    "GLM-5": {"input_hit": 1.50, "input_miss": 6.00, "output": 20.00},
-    "GLM-5.3-Flash": {
-        "history": [
-            {"until": "2026-09-07", "input_hit": 0.115, "input_miss": 0.40, "output": 1.40},
-            {"until": "2099-12-31", "input_hit": 0.23, "input_miss": 0.80, "output": 2.80},
-        ],
-    },
-    "Hy-4-Flash": {
-        "history": [
-            {"until": "2099-12-31", "input_hit": 0.01, "input_miss": 0.25, "output": 1.00},
-        ],
-    },
-    "Kimi-K2.5": {"input_hit": 0.80, "input_miss": 4.00, "output": 21.00},
-    "Qwen3.5-122B-A10B": {"input_hit": 0.20, "input_miss": 2.00, "output": 16.00},
-    "Qwen3.5-35B-A3B": {"input_hit": 0.16, "input_miss": 1.60, "output": 12.80},
-    "Qwen3.6-Plus": {"input_hit": 0.40, "input_miss": 4.00, "output": 24.00},
-}
-
-
 def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     """
     从明细列 ("规格" 或旧表头 "配置描述") 解析 type 和 tokens。

@@ -10,10 +10,10 @@
  *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"按次调用"曲线
  *         5. 每日用量: 按日堆叠柱, 模型固定按总 Token 排名 (与构成对比一致, 多的在下),
  *            切费用不重排, 两种指标的堆叠合计均与明细一致
- *         6. 均价曲线每个点都落在当日该模型原始单价范围 (含 5% 吸附容差) 内, 且不含按次计费行
+ *         6. 均价曲线每个点都等于当日该模型 费用/用量 折算均价, 且不含按次计费行
  *         7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
  *         8. 各图表 tooltip 文案不含 undefined / NaN
- *         9. 空态 (无筛选结果 / 全零单价 / 只有按次计费行) 不抛异常, 且给出对应的空态提示
+ *         9. 空态 (无筛选结果 / 金额全为 0 / 只有按次计费行) 不抛异常, 且给出对应的空态提示
  *        10. window.__reportTest 暴露的纯函数可直接调用且口径正确
  *            (报告脚本已外置到 src/report.js, 钩子让这些函数不必整段脚本跑)
  *
@@ -261,7 +261,7 @@ if (!ROWS.length) {
     ok(modelOk, '费用口径下每个模型的堆叠合计 = 该模型费用 (不含按次计费)');
   }
 
-  // ── 均价曲线: 每个点必须是当日该模型原始单价的加权平均 (吸附只在 ±5% 内偏移) ──
+  // ── 均价曲线: 每个点必须是当日该模型 费用/tokens 的实时折算均价 ──
   const priceOpt = env.options['chart-price'];
   if (!priceOpt) {
     ok(false, '均价曲线未渲染, 无法校验');
@@ -276,7 +276,7 @@ if (!ROWS.length) {
         (r.model || '(空)') === mdl &&
         r.unit !== 'call' &&
         (!pf || (r.platform || '') === pf) &&
-        Number(r.unit_price) > 0);
+        Number(r.tokens) > 0 && Number(r.cost) > 0);
     };
     const bad = [];
     let points = 0;
@@ -287,14 +287,15 @@ if (!ROWS.length) {
         const date = priceOpt.xAxis.data[i];
         const rows = rawRows(s.name, date);
         if (!rows.length) { bad.push(`${s.name} ${date}: 找不到对应原始记录`); return; }
-        const prices = rows.map(r => Number(r.unit_price));
-        const lo = Math.min(...prices) * 0.95, hi = Math.max(...prices) * 1.05;
-        if (!Number.isFinite(v) || v <= 0 || v < lo - 1e-9 || v > hi + 1e-9) {
-          bad.push(`${s.name} ${date}: 均价 ${v} 超出原始单价 [${lo.toFixed(4)}, ${hi.toFixed(4)}]`);
+        const cost = rows.reduce((a, r) => a + Number(r.cost), 0);
+        const tokens = rows.reduce((a, r) => a + Number(r.tokens), 0);
+        const want = +(cost * 1_000_000 / tokens).toFixed(3);
+        if (!Number.isFinite(v) || v <= 0 || Math.abs(v - want) > 0.01) {
+          bad.push(`${s.name} ${date}: 均价 ${v} ≠ 费用/用量折算 ${want.toFixed(3)}`);
         }
       });
     });
-    ok(bad.length === 0, `均价曲线 ${points} 个点均落在当日原始单价范围内 (±5% 吸附容差)`, bad);
+    ok(bad.length === 0, `均价曲线 ${points} 个点均等于当日 费用/用量 折算均价`, bad);
 
     // ── tooltip 的类型占比: 合计 100.00%, 保留 2 位小数 ──
     const tip = priceOpt.tooltip.formatter;
@@ -404,7 +405,7 @@ console.log('\n── 空态 ──');
 const CASES = [
   { name: '筛选无结果', tail: 'filtered = []; renderCharts();',
     expect: { 'chart-price': '当前筛选无数据', 'chart-usage': '当前筛选无数据' } },
-  { name: '有记录但全无单价', tail: 'filtered = ROWS.map(r => ({ ...r, unit_price: 0 })); renderCharts();',
+  { name: '有记录但金额全为 0', tail: 'filtered = ROWS.map(r => ({ ...r, cost: 0 })); renderCharts();',
     expect: { 'chart-price': '当前筛选无可计算单价的记录' } },
   { name: '只有按次计费行', tail: 'filtered = ROWS.filter(r => r.unit === "call"); renderCharts();',
     expect: { 'chart-price': '当前筛选无 Tokens 数据', 'chart-usage': '当前筛选无 Tokens 数据' } },
@@ -455,9 +456,11 @@ if (T) {
      && grouped.values.join(',') === '1,0,3',
      'periodSum 补齐空缺时段 (无数据计 0)', [`实际: ${JSON.stringify(grouped)}`]);
 
-  ok(T.snapUnitPrice({ unit_price: 0 }).value === 0
-     && T.snapUnitPrice({ unit_price: 0 }).snapped === false,
-     'snapUnitPrice 零单价不吸附');
+  ok(T.effectiveUnitPrice({ tokens: 1000, cost: 3 }) === 3000
+     && T.effectiveUnitPrice({ tokens: 0, cost: 3 }) === 0
+     && T.priceCell({ tokens: 1000, cost: 3 }) === '¥3,000.00'
+     && T.priceCell({ unit: 'call', tokens: 2, cost: 0.01 }) === '-',
+     '单价按 费用/用量 实时折算, 按次计费行显示 -');
 
   const usageRows = [
     { bill_start: '2026-08-01', platform: 'P', model: 'A', tokens: 100, cost: 10 },
@@ -480,10 +483,6 @@ if (T) {
 
   ok(T.isCallRow({ unit: 'call' }) === true && T.isCallRow({ unit: 'token' }) === false,
      'isCallRow 按 unit 识别按次计费行');
-  const callSnap = T.snapUnitPrice({ unit: 'call', unit_price: 0.005 });
-  ok(callSnap.value === 0.005 && callSnap.snapped === true,
-     'snapUnitPrice 对按次计费行不按 1M 单价吸附',
-     [`实际: ${JSON.stringify(callSnap)}`]);
 }
 
 console.log(failed ? `\n结果: ${failed} 项 FAIL\n` : '\n结果: 全部通过\n');

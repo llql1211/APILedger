@@ -77,7 +77,7 @@ class TestParseRecords:
         assert r["type"] == "缓存输入"
         assert r["bill_start"] == "2024-06-01"
         assert r["cost"] == pytest.approx(10.0)  # 0.002 * 5000
-        assert r["unit_price"] == pytest.approx(2000.0)
+        assert "_price" not in r                  # 中间字段不落库
 
     def test_deepseek_search_fetch_ocr_imported_as_call(self, tmp_path):
         """搜索/抓取/OCR: amount 是次数, price 是元/次, 导入为 unit=call"""
@@ -110,13 +110,11 @@ class TestParseRecords:
         assert set(calls) == {"网页搜索", "网页抓取", "OCR识别"}
         assert calls["网页搜索"]["tokens"] == 2
         assert calls["网页搜索"]["cost"] == pytest.approx(0.01)
-        assert calls["网页搜索"]["unit_price"] == pytest.approx(0.005)
         assert calls["OCR识别"]["tokens"] == 7
         assert calls["OCR识别"]["cost"] == pytest.approx(0.0105)
-        assert calls["OCR识别"]["unit_price"] == pytest.approx(0.0015)
         token_row = next(r for r in records if r["unit"] == "token")
         assert token_row["type"] == "缓存输入"
-        assert token_row["unit_price"] == pytest.approx(20.0)  # 0.00002 * 1e6
+        assert token_row["cost"] == pytest.approx(0.02)  # 0.00002 * 1000
 
     def test_paratera_synthetic(self, paratera_xlsx_factory):
         path = paratera_xlsx_factory(
@@ -162,13 +160,13 @@ class TestMergeByKey:
         records = [
             {"bill_start": "2026-08-01", "platform": "P", "project": "p",
              "model": "m", "type": "输入", "tokens": 100, "cost": 1.0,
-             "unit_price": 1.0, "source_file": "a.csv"},
+             "source_file": "a.csv"},
             {"bill_start": "2026-08-01", "platform": "P", "project": "p",
              "model": "m", "type": "输入", "tokens": 50, "cost": 0.5,
-             "unit_price": 1.0, "source_file": "a.csv"},
+             "source_file": "a.csv"},
             {"bill_start": "2026-08-02", "platform": "P", "project": "p",
              "model": "m", "type": "输入", "tokens": 10, "cost": 0.1,
-             "unit_price": 1.0, "source_file": "a.csv"},
+             "source_file": "a.csv"},
         ]
         merged = _merge_by_key(records)
         assert len(merged) == 2
@@ -179,37 +177,32 @@ class TestMergeByKey:
         def rec(date):
             return {"bill_start": date, "platform": "P", "project": "p",
                     "model": "m", "type": "输入", "tokens": 1, "cost": 1.0,
-                    "unit_price": 1.0, "source_file": "a.csv"}
+                    "source_file": "a.csv"}
         merged = _merge_by_key([rec("2026-08-03"), rec("2026-08-01")])
         assert [m["bill_start"] for m in merged] == ["2026-08-03", "2026-08-01"]
 
 
 class TestPostProcess:
-    def test_unit_price_derived(self):
-        records = [{"tokens": 100, "cost": 2.0, "unit_price": 0.0, "type": "输入"}]
-        _post_process(records, {})
-        assert records[0]["unit_price"] == pytest.approx(20000.0)
+    def test_transient_price_removed(self):
+        """内部算金额用的 _price 在后处理中清除, 不落库"""
+        records = [{"tokens": 100, "cost": 2.0, "_price": 0.02, "type": "输入"}]
+        _post_process(records)
+        assert "_price" not in records[0]
+        assert records[0]["cost"] == pytest.approx(2.0)
 
     def test_empty_records_filtered(self):
         records = [
-            {"tokens": 0, "cost": 0.0, "unit_price": 0.0, "type": ""},
-            {"tokens": 5, "cost": 0.0, "unit_price": 0.0, "type": ""},
+            {"tokens": 0, "cost": 0.0, "type": ""},
+            {"tokens": 5, "cost": 0.0, "type": ""},
         ]
-        _post_process(records, {})
+        _post_process(records)
         assert len(records) == 1  # 空 (无 tokens 且无费用) 被丢弃
 
     def test_negative_cost_kept(self):
         """负费用 (退款) 不被过滤"""
-        records = [{"tokens": 0, "cost": -1.0, "unit_price": 0.0, "type": ""}]
-        _post_process(records, {})
+        records = [{"tokens": 0, "cost": -1.0, "type": ""}]
+        _post_process(records)
         assert len(records) == 1
-
-    def test_price_hint_sets_type(self):
-        pricing = {"GLM-5": {"input_hit": 1.0, "input_miss": 2.0, "output": 8.0}}
-        records = [{"tokens": 100, "cost": 0.0002, "unit_price": 2.0,
-                    "type": "", "model": "GLM-5", "bill_start": "2026-08-01"}]
-        _post_process(records, pricing)
-        assert records[0]["type"] == "输入(缓存未命中)"
 
 
 # ── 替换导入 (端到端) ─────────────────────────────────

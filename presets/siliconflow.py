@@ -8,8 +8,7 @@
   - 模型与计费类型分列给出: 模型名称 (如 tencent/Hunyuan-MT-7B) 与
     功能 (如 input-tokens / output-tokens), 按功能后缀归类到 输入 / 输出 / 缓存输入。
   - 用量单位是 "K tokens" (千 tokens): 原始用量 0.146 → 146 tokens;
-    单价单位随用量单位走, "K tokens" 时是 元/K tokens, 需换算成标准的
-    元/百万tokens (×1000)。
+    单价仅用于金额为 0 时的兜底计算, 不再入库。
   - 金额取「账单金额」+「代金券抵扣金额」(即用量总价, 折扣优惠不计入);
      没有代金券时实付即总价; 资源包抵扣的行金额为 0 但用量仍导入。
   - 生图功能项 (image-cnt / 图片) 是按张计费的模型调用: 按 unit=call 导入,
@@ -57,16 +56,6 @@ MODEL_MAP = {
     "Kwai-Kolors/Kolors": "Kolors",
     "PaddlePaddle/PaddleOCR-VL-1.5": "PaddleOCR-VL-1.5",
     "tencent/Hunyuan-MT-7B": "Hy-MT-7B",
-}
-
-# 不提供官方价格表: 本平台价格随模型/分时活动变化, 且免费模型单价为 0,
-# 避免用猜测的价格表污染 type 反推。type 已由账单功能直接给出。
-PRICING = {
-    "DeepSeek-V4.1-Flash-1017": {
-        "history": [
-            {"until": "2099-12-31", "input_hit": 0.04, "input_miss": 2.00, "output": 8.00},
-        ],
-    },
 }
 
 # ── 解析用常量 ──────────────────────────────────────
@@ -172,19 +161,16 @@ def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
 
     if typ == CALL_TYPE:
         # 生图: 按张计费的模型调用, 与搜索/抓取/OCR 同走 unit=call 通道。
-        # 张数不套 K tokens 倍数, 单价保持 元/张 (不换算成 1M tokens)。
+        # 张数不套 K tokens 倍数; 金额为 0 时按 单价 × 张数 兜底。
         count = int(round(usage))
         if cost <= 0 and price > 0:
             cost = round(price * count, 6)
         mapped_row["unit"] = "call"
         mapped_row["tokens"] = count
         mapped_row["cost"] = cost
-        mapped_row["unit_price"] = price if price > 0 else (cost / count if count else 0.0)
     else:
         scale = _usage_scale(raw_row.get(UNIT_COLUMN))
         mapped_row["tokens"] = int(round(usage * scale))
-        # 账单单价是 元/单位用量, 标准字段统一存 元/百万tokens
-        mapped_row["unit_price"] = round(price * (1_000_000 / scale), 6)
 
     # 账单时间形如 2026-12-02 00:00:00 (日粒度), 归一化到 yyyy-mm-dd。
     # 同一天不同时刻的行在 importer 里按 (日期, 平台, 项目, 模型, 类型) 合并,

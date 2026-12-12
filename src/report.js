@@ -83,7 +83,6 @@ let filtered = ROWS;          // 当前筛选结果
 let page = 1;
 let sortKey = null;           // null = 默认复合排序 (平台→项目→日期)
 let sortDir = -1;
-let onlyUnsnapped = false;    // 明细表"只看未吸附"
 let pageSize = 30;            // 明细表每页条数 (Infinity = 全部)
 
 // 图表实例与指标状态
@@ -119,8 +118,17 @@ function fmtTokensM(v) { return (Number(v) / 1e6).toLocaleString('zh-CN', { mini
 // 表格之外的 tokens 展示统一用 M; 费用保留 4 位 (表格内明细用)
 function fmtMetric(v, metric) { return metric === 'cost' ? fmtCost(v) : fmtTokensM(v); }
 
-// 按次计量行 (网页搜索 / 网页抓取 / OCR ...): tokens 列是调用次数, unit_price 是元/次
+// 按次计量行 (网页搜索 / 网页抓取 / OCR / 生图 ...): tokens 列是调用次数或张数
 function isCallRow(row) { return !!row && row.unit === 'call'; }
+
+// 实时单价 = 金额 / 用量; token 行换算成 元/百万 tokens, call 行是 元/次(张)。
+// 单价不入库, 全部按当前行的 cost / tokens 现算 (无用量时为 0)。
+function effectiveUnitPrice(row) {
+  const tokens = Number(row && row.tokens || 0);
+  if (!(tokens > 0)) return 0;
+  const cost = Number(row && row.cost || 0);
+  return isCallRow(row) ? cost / tokens : cost * 1_000_000 / tokens;
+}
 
 // 趋势图第三曲线: 所有按次计费项合计为一条线, 分类明细放 tooltip, 不再增加序列 / 坐标轴
 const CALL_SERIES = '按次调用';
@@ -139,76 +147,16 @@ function niceAxis(v, steps = 9) {
   return { max: Number(max.toFixed(10)), interval };
 }
 
-// 单价吸附: 账单按请求取整导致计算单价微偏 (如 2.01), 与该账单日期生效的
-// 官方价相对误差 ≤5% 时按官方价显示 (如 2.00)。原始值仍在数据库, 仅展示吸附。
-// 同一模型不同时段价格不同 → 预设 PRICING 用 history 表达, 此处按日期解析;
-// 不同平台同模型价格可能不同 → 价表按平台分组, 优先用记录所属平台的配置。
-const PRICE_TABLE = DATA.pricing || {};
-
-// 模型在某日期生效的官方价 {input_hit, input_miss, output}; 无价格表返回 null
-function officialPrice(model, platform, dateStr) {
-  const cfg = PRICE_TABLE[model];
-  if (!cfg) return null;
-  let sub;
-  if (cfg.history || cfg.input_hit != null || cfg.input_miss != null || cfg.output != null) {
-    sub = cfg;                                   // 兼容未按平台分组的内嵌数据
-  } else {
-    sub = cfg[platform];
-    if (!sub) {                                  // 记录平台无价表 → 合并所有平台
-      sub = {};
-      for (const p of Object.keys(cfg)) {
-        const s = cfg[p] || {};
-        for (const k of ['input_hit', 'input_miss', 'output'])
-          if (sub[k] == null && s[k] != null) sub[k] = s[k];
-        if (s.history) sub.history = (sub.history || []).concat(s.history);
-      }
-    }
-  }
-  let cur = sub, best = null;
-  for (const h of (sub.history || [])) {   // 自日期早向日期晚: 取 until ≥ 日期中最小的
-    if (dateStr && String(dateStr) <= String(h.until) &&
-        (!best || String(h.until) < String(best.until))) best = h;
-  }
-  if (best) cur = best;  // 落在历史时段内 → 用该时段价格 (与导入侧 type 反推同语义)
-  const out = {};
-  for (const k of ['input_hit', 'input_miss', 'output']) {
-    if (cur[k] != null) out[k] = Number(cur[k]);
-  }
-  return Object.keys(out).length ? out : null;
-}
-
-// 单行单价吸附: 按行类型选对应官方价 (缓存输入→hit, 输出→output, 其余→miss)
-// 返回 { value, snapped, hint }; 未吸附时 hint 说明原因, 展示层标 * 提示
-function snapUnitPrice(row) {
-  // 按次计费行没有 1M tokens 单价, 不参与吸附
-  if (isCallRow(row)) return { value: Number(row.unit_price || 0), snapped: true, hint: '' };
-  const v = Number(row.unit_price || 0);
-  if (!v) return { value: v, snapped: false, hint: '' };
-  const prices = officialPrice(row.model, row.platform, String(row.bill_start).slice(0, 10));
-  if (!prices) return { value: v, snapped: false, hint: '该模型未配置官方价表' };
-  const t = String(row.type || '');
-  const official = prices[t.includes('缓存') ? 'input_hit'
-                        : t.includes('输出') ? 'output' : 'input_miss'];
-  if (official == null) return { value: v, snapped: false, hint: '官方价表缺少该类型单价' };
-  if (Math.abs(v - official) <= official * 0.05) return { value: official, snapped: true, hint: '' };
-  return { value: v, snapped: false, hint: `与官方价 ¥${official}/M 偏差超 5%, 未吸附` };
-}
-
-// 明细表单价单元格: 2 位小数; 吸附到预设价且预设价多于 2 位小数时按预设精度原样显示;
-// 未吸附追加 * (悬停显示原因)
+// 明细表单价单元格: 实时计算 (金额/用量, 元/百万 tokens); 按次计费行仍显示 "-"
 function priceCell(row) {
-  if (isCallRow(row)) return '-';   // 按次计费: 不显示 1M tokens 单价
-  if (!row.unit_price) return '-';
-  const sp = snapUnitPrice(row);
-  if (!sp.snapped)
-    return '¥' + Number(sp.value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-         + `<span class="unsnap" title="${sp.hint}">*</span>`;
-  const dec = (String(sp.value).split('.')[1] || '').length;
-  return '¥' + Number(sp.value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: Math.max(2, dec) });
+  if (isCallRow(row)) return '-';
+  const v = effectiveUnitPrice(row);
+  if (!v) return '-';
+  return '¥' + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 }
 
 // 单价序列 (按时间先后记录的各档单价): 恒定 → "¥2"; 期间调价 → "¥2→¥5";
-// 档位过多 (未吸附噪声) 时只标首尾, 避免 tooltip 过长
+// 档位过多时只标首尾, 避免 tooltip 过长
 function fmtRateSeq(seq) {
   if (!seq || !seq.length) return '';
   const f = v => '¥' + Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 4 });
@@ -248,7 +196,7 @@ function aggregateByDate(rows, valueKey) {
 // 按粒度聚合 (日/周/月)
 // 按平台×模型分组, 类型归并到三桶 (缓存输入/输入/输出), 同时累计 tokens 与费用
 // 排序固定按 token 消耗量取 Top-15, 切换 token/费用 指标不改变模型顺序
-// priceCost: Σ(每行吸附后单价 × tokens), 供加权均价 (元/1M tokens)
+// priceCost: Σ(每行实时单价 × tokens) = Σ费用 × 1e6, 供加权均价 (元/1M tokens)
 // rowsArg 缺省用当前筛选结果 (filtered), 传入则按给定行计算 → 便于单测
 function typeStackGroups(rowsArg) {
   const map = new Map();  // label -> { label, tokens: Map, cost: Map, tokenTotal, costTotal, priceCost, priceSeq }
@@ -262,7 +210,7 @@ function typeStackGroups(rowsArg) {
     let g = map.get(label);
     if (!g) {
       g = { label, tokens: new Map(), cost: new Map(), tokenTotal: 0, costTotal: 0,
-            priceCost: 0, priceSeq: {}, unsnapped: 0 };
+            priceCost: 0, priceSeq: {} };
       map.set(label, g);
     }
     const tokens = Number(r.tokens || 0);
@@ -271,12 +219,11 @@ function typeStackGroups(rowsArg) {
     g.cost.set(bucket, (g.cost.get(bucket) || 0) + Number(r.cost || 0));
     g.tokenTotal += tokens;
     g.costTotal += Number(r.cost || 0);
-    const sp = snapUnitPrice(r);
-    g.priceCost += sp.value * tokens;
-    if (!sp.snapped) g.unsnapped += 1;
-    if (sp.value > 0) {                  // 单价 0 (无价) 的行不进序列
+    const price = effectiveUnitPrice(r);
+    g.priceCost += price * tokens;
+    if (price > 0) {                     // 金额为 0 的行不进序列
       const seq = g.priceSeq[bucket] || (g.priceSeq[bucket] = []);
-      if (seq.indexOf(sp.value) === -1) seq.push(sp.value);
+      if (seq.indexOf(price) === -1) seq.push(price);
     }
   }
   return [...map.values()]
@@ -592,8 +539,8 @@ function renderStack() {
 
   const bucketMap = metric === 'cost' ? 'cost' : 'tokens';
   const totalOf = g => metric === 'cost' ? g.costTotal : g.tokenTotal;
-  // 均价 (元/1M tokens): Σ(每行吸附后单价 × tokens) / Σtokens, 按行日期取当期官方价,
-  // 跨价格时段自然得到加权均价; 无官方价的行走原始单价 (等价于 费用/tokens)
+  // 均价 (元/1M tokens): Σ(每行实时单价 × tokens) / Σtokens = 总费用 × 1e6 / 总 tokens,
+  // 无用量或金额为 0 的行不参与均价计算
   const avgRateText = g => {
     if (!g.tokenTotal) return '';
     const rate = g.priceCost / g.tokenTotal;
@@ -635,18 +582,14 @@ function renderStack() {
           const g = groups[groups.length - 1 - p.dataIndex];
           const abs = g ? (g[bucketMap].get(p.seriesName) || 0) : 0;
           s += '<br>' + p.marker + ' ' + p.seriesName + ': ' + fmtMetric(abs, metric) + ' (' + p.value + '%)';
-          // 该类型的单价 (吸附后): 区间内恒定显示单值, 期间调价显示 "¥2→¥5"
+          // 该类型的实时单价 (费用/tokens): 区间内恒定显示单值, 变化时显示 "¥2→¥5"
           const rate = g ? fmtRateSeq(g.priceSeq[p.seriesName]) : '';
           if (rate) s += ' <span style="color:' + P.tipMuted + '">· 单价 ' + rate + '</span>';
         }
-        // 末尾追加整行均价 (含未吸附行时说明数量)
+        // 末尾追加整行均价
         const g = groups[groups.length - 1 - params[0].dataIndex];
         if (!g) return s;
-        let line = '<br><span style="color:' + P.tipMuted + '">均价: ' + avgRateText(g) + '</span>';
-        if (g.unsnapped) {
-          line += '<br><span style="color:' + P.warn + '">' + g.unsnapped + ' 行单价未匹配预设官方价 (标 *)</span>';
-        }
-        return s + line;
+        return s + '<br><span style="color:' + P.tipMuted + '">均价: ' + avgRateText(g) + '</span>';
       },
     },
     legend: { bottom: 0 },
@@ -726,10 +669,10 @@ function renderUsageTrend() {
 }
 
 // ── 各模型每日均价曲线: 每模型一条线, 逐日展开 renderStack 的均价 ──
-// y = 当日 Σ(吸附后单价 × tokens) / Σtokens (元/1M tokens), 与「模型构成对比」
-// 的均价同口径, 只是按日拆开; 无单价的记录 (单价 0) 分子分母都不计入, 避免
-// 缺价被当成 0 拉低均价。同模型跨平台价格可能不同 → 该模型按 "平台 · 模型"
-// 拆成多条线, 不混成一条; 当日该模型无记录则为空点 (线在此处断开)。
+// y = 当日 Σ(实时单价 × tokens) / Σtokens = 当日总费用 × 1e6 / 总 tokens (元/1M tokens),
+// 与「模型构成对比」的均价同口径, 只是按日拆开; 金额为 0 的记录分子分母都不计入。
+// 同模型跨平台价格可能不同 → 该模型按 "平台 · 模型" 拆成多条线, 不混成一条;
+// 当日该模型无记录则为空点 (线在此处断开)。
 function renderAvgPrice() {
   const el = document.getElementById('chart-price');
   if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
@@ -754,7 +697,7 @@ function renderAvgPrice() {
   for (const r of tokenRows) {
     const tokens = Number(r.tokens || 0);
     const d = String(r.bill_start).slice(0, 10);
-    const price = snapUnitPrice(r).value;
+    const price = effectiveUnitPrice(r);
     if (!d || !(tokens > 0) || !(price > 0)) continue;
     const label = labelOf(r);
     let byDate = seriesMap.get(label);
@@ -895,6 +838,8 @@ function sortedRows() {
     return rows;
   }
   rows.sort((a, b) => {
+    if (sortKey === 'unit_price')
+      return (effectiveUnitPrice(a) - effectiveUnitPrice(b)) * sortDir;
     const va = a[sortKey], vb = b[sortKey];
     if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * sortDir;
     return String(va || '').localeCompare(String(vb || ''), 'zh-CN') * sortDir;
@@ -908,15 +853,10 @@ function changePage(delta) {
 }
 
 function renderTable() {
-  const rowsAll = sortedRows();
-  // 只看未吸附: 与 * 标记同口径 (有单价且未匹配预设官方价), 仅作用于明细表
-  const rows = onlyUnsnapped
-    ? rowsAll.filter(r => !isCallRow(r) && r.unit_price && !snapUnitPrice(r).snapped)
-    : rowsAll;
+  const rows = sortedRows();
   const totalPages = pageSize === Infinity ? 1 : Math.max(1, Math.ceil(rows.length / pageSize));
   page = Math.max(1, Math.min(page, totalPages));
-  document.getElementById('table-count').textContent =
-    onlyUnsnapped ? `未吸附 ${rows.length} / 共 ${rowsAll.length} 条` : `共 ${rows.length} 条`;
+  document.getElementById('table-count').textContent = `共 ${rows.length} 条`;
   document.getElementById('page-info').textContent = `${page} / ${totalPages}`;
   document.getElementById('btn-prev').disabled = page <= 1;
   document.getElementById('btn-next').disabled = page >= totalPages;
@@ -986,13 +926,6 @@ document.querySelectorAll('#tabs-gran button').forEach(btn => {
       render();
     });
   });
-});
-
-// 明细表: 只看未吸附 (切换后重置到第一页)
-document.getElementById('f-unsnapped').addEventListener('change', e => {
-  onlyUnsnapped = e.target.checked;
-  page = 1;
-  renderTable();
 });
 
 // 明细表: 每页条数 ("全部" = 不分页)
@@ -1093,7 +1026,7 @@ applyPreset('1m');  // 初始默认区间: 近1月
 // 供 tools/report_check 或后续单测直接取用, 避免只能整段脚本跑。
 if (typeof window !== 'undefined') {
   window.__reportTest = {
-    bucketIndex, bucketType, snapUnitPrice, officialPrice, isCallRow,
+    bucketIndex, bucketType, isCallRow, effectiveUnitPrice,
     groupSum, aggregateByDate, periodKey, periodSum, typeStackGroups, dailyUsageGroups,
     niceAxis, fmtRateSeq, priceCell,
     fmtNum, fmtCost, fmtCost2, fmtTokensM, fmtMetric,

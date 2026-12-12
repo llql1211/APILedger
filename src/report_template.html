@@ -77,9 +77,9 @@
   .preset:hover { border-color: var(--primary); color: var(--accent); }
   .preset.active { background: var(--primary); color: #fff; border-color: var(--primary); }
   .date-hint { font-size: 12px; color: var(--muted); align-self: center; }
-  .unsnap { color: #e8a838; font-weight: bold; cursor: help; }
   .btn { padding: 6px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: var(--primary); color: #fff; }
   .btn.secondary { background: var(--btn2-bg); color: var(--btn2-text); }
+  .table-title { font-size: 15px; margin: 20px 0 10px; }
   .table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   thead { background: var(--thead); }
@@ -159,7 +159,7 @@
       <div id="chart-model" class="chart"></div>
     </div>
     <div class="chart-box">
-      <h3>模型 Token / 费用构成对比 <span class="hint">(右侧为每 1M Tokens 均价，* 表示有未匹配官方价的记录)</span></h3>
+      <h3>模型 Token / 费用构成对比 <span class="hint">(右侧为每 1M Tokens 均价，由费用/用量实时折算)</span></h3>
       <div class="chart-tabs" id="tabs-stack">
         <button data-m="tokens" class="active">Token 类型</button>
         <button data-m="cost">费用</button>
@@ -181,6 +181,7 @@
   </div>
 
   <!-- 明细表 -->
+  <h3 class="table-title">历史记录</h3>
   <div class="table-wrap">
     <div class="table-meta">
       <span style="display:flex;align-items:center;gap:10px;">
@@ -194,11 +195,8 @@
             <option value="all">全部</option>
           </select>
         </label>
-        <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;">
-          <input type="checkbox" id="f-unsnapped"> 只看未吸附
-        </label>
       </span>
-      <span style="font-size:11px;">单价标 <span class="unsnap">*</span> = 未匹配预设官方价 (悬停查看原因)；按次计费项（网页搜索 / 网页抓取 / OCR识别）在“Tokens / 次数”列显示次数，单价列显示“-”</span>
+      <span style="font-size:11px;">单价 = 金额 / 用量实时折算（元/百万 tokens，按每天每种 token 聚合）；按次计费项（网页搜索 / 网页抓取 / OCR识别 / 图片生成）在“Tokens / 次数”列显示次数，单价列显示“-”</span>
       <div class="pagination">
         <button onclick="changePage(-1)" id="btn-prev">‹ 上一页</button>
         <span id="page-info">1 / 1</span>

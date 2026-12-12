@@ -53,13 +53,13 @@ class TestParseRow:
         row = deepseek.parse_row(
             {"name": "server-tool-search"},
             {"type": "function_call", "model": "", "tokens": 2,
-             "unit_price": 0.005, "bill_start": "2026-11-02T00:00:00+08:00"},
+             "_price": 0.005, "bill_start": "2026-11-02T00:00:00+08:00"},
         )
         assert row["type"] == "网页搜索"
         assert row["unit"] == "call"
         assert row["tokens"] == 2
         assert row["cost"] == pytest.approx(0.01)
-        assert row["unit_price"] == pytest.approx(0.005)  # 元/次, 不乘 1e6
+        assert "unit_price" not in row
         assert row["model"] == "server-tool-search"
         assert row["bill_start"] == "2026-11-02"
 
@@ -67,7 +67,7 @@ class TestParseRow:
         row = deepseek.parse_row(
             {"name": "server-tool-fetch"},
             {"type": "function_call", "model": "", "tokens": 3,
-             "unit_price": 0.005, "bill_start": "2026-11-02T00:00:00+08:00"},
+             "_price": 0.005, "bill_start": "2026-11-02T00:00:00+08:00"},
         )
         assert row["type"] == "网页抓取"
         assert row["unit"] == "call"
@@ -79,13 +79,13 @@ class TestParseRow:
         row = deepseek.parse_row(
             {"name": "tools-ocr"},
             {"type": "function_call", "model": "", "tokens": 7,
-             "unit_price": 0.0015, "bill_start": "2026-12-01T00:00:00+08:00"},
+             "_price": 0.0015, "bill_start": "2026-12-01T00:00:00+08:00"},
         )
         assert row["type"] == "OCR识别"
         assert row["unit"] == "call"
         assert row["tokens"] == 7
         assert row["cost"] == pytest.approx(0.0105)
-        assert row["unit_price"] == pytest.approx(0.0015)  # 元/次
+        assert "unit_price" not in row
         assert row["model"] == "tools-ocr"
         assert row["bill_start"] == "2026-12-01"
 
@@ -93,7 +93,7 @@ class TestParseRow:
         """未识别的工具调用口径未知, 继续跳过"""
         row = deepseek.parse_row(
             {"name": "server-tool-unknown"},
-            {"type": "function_call", "tokens": 2, "unit_price": 0.005,
+            {"type": "function_call", "tokens": 2, "_price": 0.005,
              "bill_start": "2026-11-02T00:00:00+08:00"},
         )
         assert row is None
@@ -151,12 +151,12 @@ class TestHeaderMatch:
 
 
 class TestComputed:
-    def test_cost_then_unit_price_order(self, deepseek):
-        """cost = price * tokens 先算, 再把 price 换算为 元/百万tokens"""
-        row = {"unit_price": 0.002, "tokens": 5000}
+    def test_cost_from_internal_price(self, deepseek):
+        """cost = 内部 _price × tokens, 单价不写入记录"""
+        row = {"_price": 0.002, "tokens": 5000}
         apply_computed_fields(deepseek.COMPUTED, row)
         assert row["cost"] == pytest.approx(10.0)
-        assert row["unit_price"] == pytest.approx(2000.0)
+        assert "unit_price" not in row
 
 
 class TestPresetContract:

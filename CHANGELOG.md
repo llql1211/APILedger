@@ -25,11 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - DeepSeek 账单支持新增的 OCR 识别按次计费项（`tools-ocr`，1.5 元 / 1000 次 = 0.0015 元/次）：复用 `unit=call` 机制导入为「OCR识别」，无需改数据库与报告代码
 - 使用趋势图的按次调用曲线在 tooltip 中显示搜索 / 抓取 / OCR 的分类次数明细
 - 硅基流动新版账单按 API Key 归属项目：取「API Key 描述」括号前的名称（如 `dsh(pk-w***epnwar)` → `dsh`），与 DeepSeek 预设的 `api_key_name` 口径一致
-- 硅基流动模型映射新增 `deepseek-ai/DeepSeek-V4.1-Flash` → `DeepSeek-V4.1-Flash-1017`，并补充该模型的官方单价表
+- 硅基流动模型映射新增 `deepseek-ai/DeepSeek-V4.1-Flash` → `DeepSeek-V4.1-Flash-1017`
 
 ### Changed
 - 使用趋势图「搜索/抓取」曲线更名为「按次调用」，汇总全部按次计费项，新增品类不再增加曲线与坐标轴
 - 硅基流动金额口径改为「账单金额」+「代金券抵扣金额」：代金券抵扣的用量计入总价，折扣优惠金额不计入；修复代金券全额抵扣时账单金额为 0、用量被记为免费的问题
+- 所有单价展示改为按「费用 / 用量」实时折算（元/百万 tokens），构成对比的单价与均价图不再吸附预设官方价；明细表新增「历史记录」标题
+- 账单只有单价没有金额时，单价作为预设内部临时字段参与计算后即丢弃，不再入库
+
+### Removed
+- 移除单价相关机制：数据库 `unit_price` 列、导入期单价推算与价格反推类型、各预设官方价表、展示层单价吸附 / 未吸附提示 /「只看未吸附」筛选
+- 旧库仍可直接使用（残留列不再写入）；如需物理清理可执行 `pixi run rebuild`
 
 ## [0.1.0] - 2026-11-28
 

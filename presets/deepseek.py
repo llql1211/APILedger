@@ -13,7 +13,7 @@
     (如 tool-fetch / tool-search / tools-ocr; 旧账单前缀可能是 server-tool-)
   - 按次计费行: type=function_call, price 是每次请求单价, amount 是调用次数
     (并非 tokens), 按次计费导入 (unit=call), 类型显示为 网页搜索 / 网页抓取 / OCR识别
-    (官方价: 搜索/抓取 5 元 / 1000 次 = 0.005 元/次, OCR 1.5 元 / 1000 次 = 0.0015 元/次;
+    (搜索/抓取 5 元 / 1000 次 = 0.005 元/次, OCR 1.5 元 / 1000 次 = 0.0015 元/次;
      统一以账单 price 为准, 新增按次计费项只需在 TOOL_TYPE_KEYWORDS 加关键词)
   - price 是每 token 单价 (如 0.00000002)，非金额
   - amount 是 token 数 (工具调用行是调用次数)
@@ -48,7 +48,7 @@ COLUMN_MAPPING = {
     "project":    ["api_key_name"],
     "type":       ["type"],
     "tokens":     ["amount"],
-    "unit_price": ["price"],
+    "_price":     ["price"],  # 每 token (或每次) 单价, 仅供内部计算金额, 不落库
 }
 
 # 固定值填充
@@ -80,10 +80,8 @@ FUNCTION_CALL = "function_call"
 
 # 计算字段 (按声明顺序执行)
 COMPUTED = {
-    # price 是每 token 单价，先算总金额
-    "cost": "unit_price * tokens",
-    # 再把 unit_price 换算成 元/百万tokens
-    "unit_price": "unit_price * 1000000",
+    # _price 是每 token 单价, 直接算出总金额 (单价不入库)
+    "cost": "_price * tokens",
 }
 
 # 模型名映射: 平台原始名 → 统一名称 (不随日期变化的别名)
@@ -99,7 +97,7 @@ MODEL_MAP = {
 #   2026-09-11 及以前 → V4-Flash (V4.1-Flash 于 2026-09-12 上线)
 #   2026-09-12 ~ 2026-10-16 → V4.1-Flash
 #   2026-10-17 起 → V4.1-Flash-1017
-# history 的 until 含当日, 与 PRICING 的时段语义一致。
+# history 的 until 含当日。
 MODEL_MAP_BY_DATE = {
     "deepseek-flash": [
         {"until": "2026-09-11", "name": "DeepSeek-V4-Flash"},
@@ -107,36 +105,6 @@ MODEL_MAP_BY_DATE = {
         {"until": "2099-12-31", "name": "DeepSeek-V4.1-Flash-1017"},
     ],
 }
-
-# 官方单价表 (元/百万tokens), 可选。供报告展示层"单价吸附":
-# 账单按请求取整导致计算单价微偏 (如 2.01), 与该账单日期生效的官方价
-# 相对误差 ≤2% 时, 报告按官方价显示。同一模型不同时段价格不同, 用 history
-# 表达 (until 为该时段截止日, 含当日)。各模型价格不同, 逐模型填写。
-#
-# PRICING = {
-#     "DeepSeek-V3": {"input_hit": 0.5, "input_miss": 2.0, "output": 8.0},
-#     "DeepSeek-R1": {
-#         "history": [
-#             {"until": "2026-08-31", "input_hit": 0.5, "input_miss": 2.0, "output": 8.0},
-#             {"until": "2099-12-31", "input_hit": 0.8, "input_miss": 3.0, "output": 10.0},
-#         ],
-#     },
-# }
-
-PRICING = {
-    "DeepSeek-V4-Flash": {
-        "history": [
-            {"until": "2026-06-30", "input_hit": 0.02, "input_miss": 1.00, "output": 2.00},
-            {"until": "2099-12-31", "input_hit": 0.02, "input_miss": 1.00, "output": 2.00},
-        ],
-    },
-    "DeepSeek-V4.1-Flash-1017": {
-        "history": [
-            {"until": "2099-12-31", "input_hit": 0.04, "input_miss": 2.00, "output": 8.00},
-        ],
-    },
-}
-
 
 # 账单日期格式:
 #   新版 start_time_iso: ISO 8601 带时区 (2026-06-22T00:00:00+08:00) → 取日期部分
@@ -184,14 +152,14 @@ def _parse_tool_row(raw_row: dict, mapped_row: dict) -> dict | None:
     """
     按次计费的工具调用行 (网页搜索 / 网页抓取 / OCR识别):
       - amount 是调用次数, price 是每次单价 → cost = price * amount
-      - unit=call, unit_price 保持元/次 (不换算成 1M tokens)
+      - unit=call, 金额直接由 单价 × 次数 算出 (不换算成 1M tokens)
       - 模型名取账单 name (如 server-tool-search), 便于在明细里定位来源
     未识别的工具调用返回 None (跳过)。
     """
     label = _tool_type(raw_row, mapped_row)
     if not label:
         return None
-    price = float(mapped_row.get("unit_price", 0.0) or 0.0)
+    price = float(mapped_row.get("_price", 0.0) or 0.0)
     count = int(mapped_row.get("tokens", 0) or 0)
 
     mapped_row["type"] = label
@@ -199,7 +167,6 @@ def _parse_tool_row(raw_row: dict, mapped_row: dict) -> dict | None:
     mapped_row["model"] = str(raw_row.get("name", "") or label).strip()
     mapped_row["tokens"] = count
     mapped_row["cost"] = price * count
-    mapped_row["unit_price"] = price
     _normalize_bill_date(mapped_row)
     return mapped_row
 

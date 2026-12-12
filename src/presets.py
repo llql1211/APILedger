@@ -159,7 +159,7 @@ _SAFE_RE = re.compile(r"^[a-z_0-9+\-*/().\s]+$", re.IGNORECASE)
 
 
 def compute_field(expr: str, row: Dict[str, Any]) -> Optional[float]:
-    """计算表达式，如 'unit_price * tokens'。失败返回 None。"""
+    """计算表达式，如 '_price * tokens'。失败返回 None。"""
     if not expr or not _SAFE_RE.match(expr):
         return None
     try:
@@ -187,74 +187,6 @@ def apply_computed_fields(computed: Dict[str, str], row: Dict[str, Any]):
 
 
 # ═══════════════════════════════════════════════════
-# 价格匹配（依据 PRICING 和账单日期识别 type）
-# ═══════════════════════════════════════════════════
-
-def get_price_for_date(pricing_cfg: dict, model: str, bill_date: str) -> dict | None:
-    """
-    获取某模型在某日期的价格配置。
-    pricing_cfg 是 preset.PRICING，结构:
-      { "模型名": { "input_hit": 0.5, "input_miss": 2.0,
-                    "output": 8.0,
-                    "history": [{ "until": "2025-02-01", ... }] } }
-    """
-    cfg = pricing_cfg.get(model)
-    if not cfg:
-        return None
-
-    # 检查历史价格（按 until 日期降序，取第一个匹配的）
-    history = cfg.get("history", [])
-    if history and bill_date:
-        for h in sorted(history, key=lambda x: x.get("until", ""), reverse=True):
-            if bill_date <= h["until"]:
-                return h  # 返回匹配的历史价格
-
-    return cfg  # 返回当前价格
-
-
-def match_type_by_price(
-    pricing_cfg: dict, entry: Dict[str, Any]
-) -> Optional[str]:
-    """
-    用计算出的 unit_price 匹配预设价格表，返回类型标签。
-    已精确区分的 type 不再修改。
-    """
-    typ = entry.get("type", "")
-    if typ in ("输入", "输出", "缓存输入"):
-        return None  # 已精确区分
-
-    up = entry.get("unit_price", 0.0)
-    if up <= 0:
-        return None
-
-    model = entry.get("model", "")
-    bill_date = entry.get("bill_start", "")
-    if not model:
-        return None
-
-    price_cfg = get_price_for_date(pricing_cfg, model, bill_date)
-    if not price_cfg:
-        return None
-
-    best_label = None
-    best_diff = float("inf")
-
-    for key, label in [
-        ("input_hit", "输入(缓存命中)"),
-        ("input_miss", "输入(缓存未命中)"),
-        ("output", "输出"),
-    ]:
-        price = price_cfg.get(key)
-        if price is not None:
-            diff = abs(up - price)
-            if diff < best_diff:
-                best_diff = diff
-                best_label = label
-
-    return best_label
-
-
-# ═══════════════════════════════════════════════════
 # 预设模块 → 完整解析
 # ═══════════════════════════════════════════════════
 
@@ -263,11 +195,6 @@ def get_preset_name(mod: Any) -> str:
     if hasattr(mod, "PRESET_NAME"):
         return mod.PRESET_NAME
     return os.path.splitext(os.path.basename(mod.__file__))[0]
-
-
-def get_pricing_dict(mod: Any) -> dict:
-    """获取预设的价格表"""
-    return getattr(mod, "PRICING", {}).copy()
 
 
 def get_model_map(mod: Any) -> Dict[str, str]:

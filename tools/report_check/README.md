@@ -2,7 +2,7 @@
 
 ## 用途
 
-报告 `data/report.html` 里的图表逻辑（聚合口径、单价吸附、tooltip 文案、空态）全在前端 JS
+报告 `data/report.html` 里的图表逻辑（聚合口径、实时单价折算、tooltip 文案、空态）全在前端 JS
 （源码在 `src/report.js`，生成报告时注入模板），pytest 只能断言"HTML 里有这个 id"，
 真实逻辑过去只能靠打开浏览器肉眼核对。
 本工具在 node 里用最小桩件跑一遍报告内嵌脚本，把这部分变成可重复的检查。
@@ -37,13 +37,13 @@ node tools/report_check/check.mjs data/report.html
    「按次调用」曲线（第三 Y 轴；分类明细在 tooltip），且费用柱合计仍包含按次计费费用、Tokens 合计不混入调用次数
 5. 每日模型用量为堆叠柱，模型固定按总 Token 排名（与「模型 Token / 费用构成对比」一致，
    最多的在底层），切费用不重排；两种指标下每个模型/每一日的堆叠合计都与明细一致
-6. 均价曲线每个点都落在当日该模型原始单价范围内（±5% 吸附容差），且不混入按次计费行 ——
+6. 均价曲线每个点都等于当日该模型的 费用/用量 折算均价（元/百万 tokens），且不混入按次计费行 ——
    均价口径错了会在这里暴露
 7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
 8. 各图表 tooltip 文案不含 `undefined` / `NaN`
-9. 空态（筛选无结果 / 记录全无单价 / 只有按次计费行）不抛异常，且给出对应空态提示
+9. 空态（筛选无结果 / 金额全为 0 / 只有按次计费行）不抛异常，且给出对应空态提示
 10. `window.__reportTest` 暴露的纯函数（`bucketType` / `aggregateByDate` / `periodSum` /
-   `dailyUsageGroups` / `snapUnitPrice` / `isCallRow` 等）可直接调用且口径正确 —— 报告脚本已外置到 `src/report.js`，
+   `dailyUsageGroups` / `effectiveUnitPrice` / `isCallRow` 等）可直接调用且口径正确 —— 报告脚本已外置到 `src/report.js`，
    后续单测可直接用这个钩子，不必整段脚本跑
 
 ## 限制

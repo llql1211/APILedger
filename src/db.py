@@ -16,8 +16,8 @@ APILedger - SQLite 数据库管理
                       --legacy 下则视为冲突交用户裁决 (check_conflicts /
                       replace_keys_batch)
 
-  计量单位: unit=token (默认, tokens 为 token 数, unit_price 元/百万tokens)
-            unit=call (按次计费, tokens 为次数, unit_price 元/次;
+  计量单位: unit=token (默认, tokens 为 token 数)
+            unit=call (按次计费, tokens 为次数;
                        如 DeepSeek 网页搜索/网页抓取/OCR识别)
 """
 
@@ -26,7 +26,7 @@ import re
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
-from models import UNIT_CALL, normalize_unit
+from models import normalize_unit
 from paths import DB_PATH
 
 # ── 建表 SQL ─────────────────────────────────────
@@ -42,7 +42,6 @@ CREATE TABLE IF NOT EXISTS api_records (
     type            TEXT NOT NULL DEFAULT '',
     tokens          INTEGER NOT NULL DEFAULT 0,
     cost            REAL NOT NULL DEFAULT 0.0,
-    unit_price      REAL NOT NULL DEFAULT 0.0,  -- token: 元/百万tokens; call: 元/次
     unit            TEXT NOT NULL DEFAULT 'token',  -- token: 按 tokens 计量; call: 按次计量
 
     source_file     TEXT NOT NULL DEFAULT '',
@@ -71,7 +70,6 @@ CREATE TABLE IF NOT EXISTS record_sources (
     source_file TEXT NOT NULL DEFAULT '',
     tokens      INTEGER NOT NULL DEFAULT 0,
     cost        REAL NOT NULL DEFAULT 0.0,
-    unit_price  REAL NOT NULL DEFAULT 0.0,
     unit        TEXT NOT NULL DEFAULT 'token',
 
     UNIQUE(date, platform, project, model, type, source_file)
@@ -80,25 +78,23 @@ CREATE TABLE IF NOT EXISTS record_sources (
 
 UPSERT_SOURCE_SQL = """
 INSERT INTO record_sources (date, platform, project, model, type, source_file,
-                            tokens, cost, unit_price, unit)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            tokens, cost, unit)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(date, platform, project, model, type, source_file)
 DO UPDATE SET
     tokens      = excluded.tokens,
     cost        = excluded.cost,
-    unit_price  = excluded.unit_price,
     unit        = excluded.unit
 """
 
 UPSERT_AGGREGATE_SQL = """
 INSERT INTO api_records (date, platform, project, model, type,
-                         tokens, cost, unit_price, unit, source_file)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         tokens, cost, unit, source_file)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(date, platform, project, model, type)
 DO UPDATE SET
     tokens      = excluded.tokens,
     cost        = excluded.cost,
-    unit_price  = excluded.unit_price,
     unit        = excluded.unit,
     source_file = excluded.source_file
 """
@@ -195,9 +191,9 @@ class Database:
             cur.execute(
                 """INSERT INTO record_sources
                      (date, platform, project, model, type, source_file,
-                      tokens, cost, unit_price, unit)
+                      tokens, cost, unit)
                    SELECT date, platform, project, model, type, source_file,
-                          tokens, cost, unit_price, unit
+                          tokens, cost, unit
                    FROM api_records"""
             )
 
@@ -321,7 +317,7 @@ class Database:
     ) -> Dict[str, Any]:
         """构造冲突条目, existing 取聚合行供 UI 展示"""
         cur.execute(
-            """SELECT tokens, cost, unit_price, unit, source_file
+            """SELECT tokens, cost, unit, source_file
                FROM api_records
                WHERE date = ? AND platform = ? AND project = ?
                  AND model = ? AND type = ?""",
@@ -329,7 +325,7 @@ class Database:
         )
         existing = cur.fetchone()
         old = dict(existing) if existing else {
-            "tokens": 0, "cost": 0.0, "unit_price": 0.0,
+            "tokens": 0, "cost": 0.0,
             "unit": "token", "source_file": "",
         }
         return {
@@ -368,7 +364,6 @@ class Database:
                 r.get("source_file", ""),
                 int(r.get("tokens", 0) or 0),
                 float(r.get("cost", 0.0) or 0.0),
-                float(r.get("unit_price", 0.0) or 0.0),
                 normalize_unit(r.get("unit")),
             ))
             self._refresh_aggregate(cur, key)
@@ -396,7 +391,6 @@ class Database:
                 r.get("source_file", ""),
                 int(r.get("tokens", 0) or 0),
                 float(r.get("cost", 0.0) or 0.0),
-                float(r.get("unit_price", 0.0) or 0.0),
                 normalize_unit(r.get("unit")),
             ))
             self._refresh_aggregate(cur, key)
@@ -609,14 +603,14 @@ class Database:
         该 key 已无任何贡献明细时删除聚合行, 避免残留 tokens=0 的空行。
         """
         cur.execute(
-            """SELECT COUNT(*), SUM(tokens), SUM(cost), MAX(unit_price),
+            """SELECT COUNT(*), SUM(tokens), SUM(cost),
                       GROUP_CONCAT(DISTINCT source_file), MAX(unit)
                FROM record_sources
                WHERE date = ? AND platform = ? AND project = ?
                  AND model = ? AND type = ?""",
             key,
         )
-        count, total_tokens, total_cost, max_price, files, unit = cur.fetchone()
+        count, total_tokens, total_cost, files, unit = cur.fetchone()
 
         if not count:
             cur.execute(
@@ -631,17 +625,8 @@ class Database:
         total_cost = float(total_cost or 0.0)
         unit = normalize_unit(unit)
 
-        # 单价: token 按百万 tokens 重算; 按次计量则重算每次均价。
-        # 无数量时沿用贡献中的单价 (如纯费用行)。
-        if total_tokens > 0 and unit == UNIT_CALL:
-            unit_price = round(total_cost / total_tokens, 6)
-        elif total_tokens > 0:
-            unit_price = round(total_cost * 1_000_000 / total_tokens, 4)
-        else:
-            unit_price = float(max_price or 0.0)
-
         cur.execute(UPSERT_AGGREGATE_SQL, key + (
-            total_tokens, total_cost, unit_price, unit, files or "",
+            total_tokens, total_cost, unit, files or "",
         ))
 
     # ═══════════════════════════════════════════════

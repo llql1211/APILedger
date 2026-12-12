@@ -38,7 +38,7 @@ COLUMN_MAPPING = {
     "type":         ["类型", "type"],                             # 计费类型
     "tokens":       ["tokens", "token", "amount"],               # tokens 数量
     "cost":         ["金额", "费用", "cost"],                     # 金额
-    "unit_price":   ["单价", "unit_price"],                       # 单价（可选，见下方说明）
+    "_price":       ["单价", "price"],                            # 仅供内部算金额，不落库（见下方说明）
 }
 
 
@@ -77,15 +77,12 @@ SKIP_TYPES = set()
 
 # 需要由其他字段推算出来的字段。值为表达式，按声明顺序执行，
 # 后计算的可以引用先计算的结果。只支持 + - * / ( ) 和字段名。
-# 注意：unit_price 统一按【元/百万tokens】存储；cost 按【元】存储。
-# 若账单的单价单位不同，需要在这里换算。
-# 按次计费的行（unit="call"）不走 COMPUTED，需在 parse_row 里自行算好 cost 与
-# unit_price（元/次），否则会被按 tokens 错误换算。
+# 注意：cost 按【元】存储，单价不入库（报告按 cost/tokens 实时折算展示）。
+# 账单只有单价没有金额时，先把单价映射到内部字段 _price（不落库），再在 COMPUTED 里算 cost。
+# 按次计费的行（unit="call"）不走 COMPUTED，需在 parse_row 里自行算好 cost。
 COMPUTED = {
-    # 例：账单只有每 token 单价，没有金额 → 计算金额
-    # "cost":       "unit_price * tokens",
-    # 例：单价是每 token 元，需换算成每百万 token 元
-    # "unit_price": "unit_price * 1000000",
+    # 例：账单只有每 token 单价 _price，没有金额 → 计算金额
+    # "cost": "_price * tokens",
 }
 
 
@@ -133,31 +130,11 @@ MODEL_MAP = {
 #     mapped_row["unit"] = "call"           # 标记按次计量
 #     mapped_row["tokens"] = int(raw_row["amount"])
 #     mapped_row["cost"] = float(raw_row["price"]) * mapped_row["tokens"]
-#     mapped_row["unit_price"] = float(raw_row["price"])  # 元/次
 #     return mapped_row
 
 
 # ═══════════════════════════════════════════════════
-# 8. 价格表 (可选)
-# ═══════════════════════════════════════════════════
-
-# 若账单没有明确区分 type（只有金额和 tokens），可用价格表反推 type。
-# 当且仅当账单的 type 列缺失/不明确时才需要。
-# 结构：{ 模型名: { "input_hit": 元/百万tokens, "input_miss": 元/百万tokens, "output": 元/百万tokens } }
-# 可选 "history" 支持历史价格：{ "until": "2025-02-01", "input_hit": .., ... } 按日期匹配。
-# 注意：Paratera / DeepSeek 的账单 type 已明确，不需要此项。
-#
-# PRICING = {
-#     "Model-Name": {
-#         "input_hit":  0.5,
-#         "input_miss": 2.0,
-#         "output":     8.0,
-#     },
-# }
-
-
-# ═══════════════════════════════════════════════════
-# 9. 原始账单展开 / 重命名 (可选)
+# 8. 原始账单展开 / 重命名 (可选)
 # ═══════════════════════════════════════════════════
 
 # 平台后台下载的文件不是规范名 (例如 zip 压缩包、含中文的导出名) 时,

@@ -23,12 +23,15 @@ from presets import (
     apply_column_mapping,
     apply_computed_fields,
     get_preset_name,
-    get_pricing_dict,
     get_model_map,
 )
 
 
 SUPPORTED_EXTENSIONS = (".xlsx", ".csv", ".zip")
+
+# 仅供预设内部计算金额的中间字段, 不进 STANDARD_FIELDS / 不落库。
+# 典型用途: DeepSeek 账单只有每 token 单价, 需先据此算出 cost。
+TRANSIENT_FIELDS = ["_price"]
 
 CSV_ENCODINGS = ("utf-8", "utf-8-sig", "gbk", "gb18030", "latin-1")
 
@@ -295,12 +298,12 @@ def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
     for row in records:
         entry: Dict[str, Any] = {}
 
-        # 1. 列名映射提取字段
-        for field in STANDARD_FIELDS:
+        # 1. 列名映射提取字段 (含仅供内部算金额用的 _price)
+        for field in STANDARD_FIELDS + TRANSIENT_FIELDS:
             original_col = col_map.get(field)
             if original_col:
                 val = row.get(original_col, "")
-                if field == "unit_price":
+                if field in ("cost", "_price"):
                     try:
                         val = float(str(val).replace(",", ""))
                     except (ValueError, TypeError):
@@ -310,18 +313,11 @@ def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
                         val = int(float(str(val).replace(",", "")))
                     except (ValueError, TypeError):
                         val = 0
-                elif field == "cost":
-                    try:
-                        val = float(str(val).replace(",", ""))
-                    except (ValueError, TypeError):
-                        val = 0.0
             else:
                 val = ""
                 if field == "tokens":
                     val = 0
-                elif field == "cost":
-                    val = 0.0
-                elif field == "unit_price":
+                elif field in ("cost", "_price"):
                     val = 0.0
 
             entry[field] = val
@@ -340,9 +336,8 @@ def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
         entry["source_file"] = filename
         parsed.append(entry)
 
-    # ── 后处理: unit_price 计算、过滤、价格匹配 ──
-    pricing = get_pricing_dict(preset)
-    _post_process(parsed, pricing)
+    # ── 后处理: 清理中间字段、过滤空记录 ──
+    _post_process(parsed)
 
     # ── 文件内聚合: 同 key (date, platform, project, model, type) 求和 ──
     before = len(parsed)
@@ -388,7 +383,7 @@ def _merge_by_key(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if key in merged:
             merged[key]["tokens"] += int(r.get("tokens", 0) or 0)
             merged[key]["cost"] += float(r.get("cost", 0.0) or 0.0)
-            # unit_price 取新值; source_file 合并去重
+            # source_file 合并去重
             src = merged[key].get("source_file", "")
             if r.get("source_file") and r["source_file"] not in src:
                 merged[key]["source_file"] = (src + "," + r["source_file"]).strip(",")
@@ -422,7 +417,7 @@ def _apply_preset_row(preset: Any, raw_row: Dict[str, Any], entry: Dict[str, Any
         entry = result
 
     # 计量单位: 预设可在 parse_row 中标记 call (按次), 其余一律按 token。
-    # 按次计费行的 cost/unit_price 由 parse_row 自行算好, 不走下面的 COMPUTED
+    # 按次计费行的 cost 由 parse_row 自行算好, 不走下面的 COMPUTED
     # (COMPUTED 的换算基于 tokens, 对按次计费不适用)。
     entry["unit"] = normalize_unit(entry.get("unit"))
 
@@ -445,27 +440,19 @@ def _apply_preset_row(preset: Any, raw_row: Dict[str, Any], entry: Dict[str, Any
     return entry
 
 
-def _post_process(records: List[Dict[str, Any]], pricing: dict):
+def _post_process(records: List[Dict[str, Any]]):
     """
     解析后的后处理:
-    1. 计算 unit_price (若为 0 则按 cost/tokens 推算)
+    1. 清除仅供预设内部算金额用的中间字段 (如 _price)
     2. 过滤空记录 (无 tokens 且无费用)
-    3. 根据 unit_price 匹配价格表 → 设置 type (可选, 预设定义了 PRICING 时才生效)
 
     注意: 负费用 (退款/对冲) 记录会被保留, 不计入过滤。
     """
-    # ── 第一遍: 计算 unit_price ──
     for entry in records:
-        # 按次计费行的单价是元/次, 已由预设算好; 不能按 tokens 再乘 1e6
-        if entry.get("unit") == UNIT_CALL:
-            continue
-        if entry.get("unit_price", 0.0) == 0.0:
-            tokens = entry.get("tokens", 0)
-            cost = entry.get("cost", 0.0)
-            if tokens > 0 and cost > 0:
-                entry["unit_price"] = round(cost * 1_000_000 / tokens, 4)
+        for field in TRANSIENT_FIELDS:
+            entry.pop(field, None)
 
-    # ── 过滤: 仅丢弃 无 tokens 且无费用 的空记录 ──
+    # 过滤: 仅丢弃 无 tokens 且无费用 的空记录
     before = len(records)
     records[:] = [
         r for r in records
@@ -474,75 +461,6 @@ def _post_process(records: List[Dict[str, Any]], pricing: dict):
     filtered = before - len(records)
     if filtered:
         print(f"     过滤: {filtered} 条（无 tokens 且无费用）", flush=True)
-
-    # ── 第二遍: 根据 unit_price 匹配类型 ──
-    _apply_price_hint(records, pricing)
-
-
-def _apply_price_hint(records: List[Dict[str, Any]], pricing: dict):
-    """
-    根据预设价格表 (PRICING), 用 unit_price 匹配并设置 type。
-
-    仅当预设定义了 PRICING 且有 type 未明确的记录时生效。
-    pricing 结构: { model: {"input_hit":.., "input_miss":.., "output":..,
-                            "history": [{"until": "日期", ...}]} }
-    会依据 bill_start 匹配对应时间段的历史价格。
-    """
-    if not pricing:
-        return
-
-    for entry in records:
-        # 按次计费行没有 1M tokens 单价, 不参与价格表反推
-        if entry.get("unit") == UNIT_CALL:
-            continue
-        typ = entry.get("type", "")
-        # 已精确区分的不再修改
-        if typ in ("输入", "输出", "缓存输入"):
-            continue
-
-        up = entry.get("unit_price", 0.0)
-        if up <= 0:
-            continue
-
-        platform = entry.get("platform", "")
-        model = entry.get("model", "")
-        if not model:
-            continue
-
-        # 尝试预设格式 (model 顶层) 或旧格式 (platform → model)
-        price_cfg = pricing.get(model)
-        if not price_cfg:
-            price_cfg = pricing.get(platform, {}).get(model, {})
-        if not price_cfg:
-            continue
-
-        # 预设格式支持 history 时间段匹配: 自日期早向日期晚,
-        # 取 until ≥ 账单日期中最小的 (即账单真正落在的时段)
-        if isinstance(price_cfg, dict) and "history" in price_cfg:
-            bill_date = entry.get("bill_start", "")
-            history = price_cfg.get("history", [])
-            for h in sorted(history, key=lambda x: str(x.get("until", ""))):
-                if bill_date and bill_date <= str(h.get("until", "")):
-                    price_cfg = h
-                    break
-
-        best_label = None
-        best_diff = float("inf")
-
-        for key, label in [
-            ("input_hit", "输入(缓存命中)"),
-            ("input_miss", "输入(缓存未命中)"),
-            ("output", "输出"),
-        ]:
-            price = price_cfg.get(key)
-            if price is not None:
-                diff = abs(up - price)
-                if diff < best_diff:
-                    best_diff = diff
-                    best_label = label
-
-        if best_label:
-            entry["type"] = best_label
 
 
 def archive_file(filepath: str) -> str:

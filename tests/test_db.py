@@ -12,11 +12,11 @@ from db import (
 
 def make_row(date="2026-08-01", platform="Paratera", project="vscode",
              model="GLM-5", type_="输入", tokens=1000, cost=0.01,
-             source_file="a.csv", unit_price=0.0, unit="token"):
+             source_file="a.csv", unit="token"):
     return {
         "bill_start": date, "platform": platform, "project": project,
         "model": model, "type": type_, "tokens": tokens, "cost": cost,
-        "source_file": source_file, "unit_price": unit_price, "unit": unit,
+        "source_file": source_file, "unit": unit,
     }
 
 
@@ -78,8 +78,8 @@ class TestInitAndMigration:
         # 模拟旧库数据 (绕过贡献写入, 直接插聚合表)
         db.conn.execute(
             "INSERT INTO api_records (date, platform, project, model, type,"
-            " tokens, cost, unit_price, source_file)"
-            " VALUES ('2026-08-01','Paratera','vscode','GLM-5','输入',100,1.0,10.0,'old.csv')"
+            " tokens, cost, source_file)"
+            " VALUES ('2026-08-01','Paratera','vscode','GLM-5','输入',100,1.0,'old.csv')"
         )
         db.conn.commit()
         db.close()
@@ -102,8 +102,8 @@ class TestInitAndMigration:
         db.connect()
         db.conn.execute(
             "INSERT INTO api_records (date, platform, project, model, type,"
-            " tokens, cost, unit_price, source_file)"
-            " VALUES ('2026-08-01','P','p','m','输入',100,1.0,10.0,'old.csv')"
+            " tokens, cost, source_file)"
+            " VALUES ('2026-08-01','P','p','m','输入',100,1.0,'old.csv')"
         )
         db.conn.commit()
         db.close()
@@ -126,7 +126,7 @@ class TestInitAndMigration:
                  date TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '',
                  project TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
                  type TEXT NOT NULL DEFAULT '', tokens INTEGER NOT NULL DEFAULT 0,
-                 cost REAL NOT NULL DEFAULT 0.0, unit_price REAL NOT NULL DEFAULT 0.0,
+                 cost REAL NOT NULL DEFAULT 0.0,
                  source_file TEXT NOT NULL DEFAULT '',
                  UNIQUE(date, platform, project, model, type))"""
         )
@@ -137,13 +137,13 @@ class TestInitAndMigration:
                  project TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
                  type TEXT NOT NULL DEFAULT '', source_file TEXT NOT NULL DEFAULT '',
                  tokens INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0.0,
-                 unit_price REAL NOT NULL DEFAULT 0.0,
+                 
                  UNIQUE(date, platform, project, model, type, source_file))"""
         )
         conn.execute(
             "INSERT INTO api_records (date, platform, project, model, type,"
-            " tokens, cost, unit_price, source_file)"
-            " VALUES ('2026-08-01','P','p','m','输入',100,1.0,10000.0,'old.csv')"
+            " tokens, cost, source_file)"
+            " VALUES ('2026-08-01','P','p','m','输入',100,1.0,'old.csv')"
         )
         conn.commit()
         conn.close()
@@ -172,8 +172,7 @@ class TestUpsertBatch:
         rows, total = db.query()
         assert total == 1
         assert rows[0]["tokens"] == 100 and rows[0]["cost"] == pytest.approx(1.0)
-        # 单价按总量重算: 1.0 / 100 * 1e6 = 10000
-        assert rows[0]["unit_price"] == pytest.approx(10000.0)
+        assert "unit_price" not in rows[0]
 
     def test_complementary_files_accumulate(self, db):
         """同 key 两个不重叠文件的贡献 → 聚合行累加"""
@@ -201,28 +200,28 @@ class TestUpsertBatch:
         n_src = db.conn.execute("SELECT COUNT(*) FROM record_sources").fetchone()[0]
         assert n_src == 1
 
-    def test_zero_tokens_keeps_unit_price(self, db):
-        """无 tokens (纯费用) 记录: 单价沿用贡献值, 不做除法"""
-        db.upsert_batch([make_row(tokens=0, cost=5.0, unit_price=3.3)])
+    def test_zero_tokens_row_still_stored(self, db):
+        """无 tokens (纯费用) 记录仍入库, 单价由展示层按 费用/用量 折算"""
+        db.upsert_batch([make_row(tokens=0, cost=5.0)])
         rows, _ = db.query()
-        assert rows[0]["unit_price"] == pytest.approx(3.3)
+        assert rows[0]["tokens"] == 0
+        assert rows[0]["cost"] == pytest.approx(5.0)
 
-    def test_call_unit_aggregates_per_call_price(self, db):
-        """按次计费: tokens 列累计次数, 单价 = 总费用 / 总次数 (元/次)"""
+    def test_call_unit_aggregates_cost_and_count(self, db):
+        """按次计费: tokens 列累计次数, 金额累加; 单价展示时按 费用/次数 折算"""
         db.upsert_batch([make_row(
             model="server-tool-search", type_="网页搜索", tokens=2, cost=0.01,
-            unit_price=0.005, unit="call", source_file="a_2026-11-01_2026-11-02.csv",
+            unit="call", source_file="a_2026-11-01_2026-11-02.csv",
         )])
         db.upsert_batch([make_row(
             model="server-tool-search", type_="网页搜索", tokens=3, cost=0.015,
-            unit_price=0.005, unit="call", source_file="b_2026-11-03_2026-11-04.csv",
+            unit="call", source_file="b_2026-11-03_2026-11-04.csv",
         )])
         rows, _ = db.query()
         assert len(rows) == 1
         assert rows[0]["unit"] == "call"
         assert rows[0]["tokens"] == 5
         assert rows[0]["cost"] == pytest.approx(0.025)
-        assert rows[0]["unit_price"] == pytest.approx(0.005)
 
 
 class TestReplaceKeysBatch:

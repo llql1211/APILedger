@@ -114,9 +114,41 @@ function bucketType(type) { return TYPE_BUCKETS[bucketIndex(type)].key; }
 function fmtNum(v) { return Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 }); }
 function fmtCost(v) { return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 4, maximumFractionDigits: 4 }); }
 function fmtCost2(v) { return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-function fmtTokensM(v) { return (Number(v) / 1e6).toLocaleString('zh-CN', { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + ' M'; }
-// 表格之外的 tokens 展示统一用 M; 费用保留 4 位 (表格内明细用)
-function fmtMetric(v, metric) { return metric === 'cost' ? fmtCost(v) : fmtTokensM(v); }
+
+// token 用量自适应单位 (参考 DSH-Cost 的 compactTokens): ≥1M → M(3 位), ≥1K → K(1 位),
+// 其余用整数。不再一律折算成 M + 3 位小数, 小用量不会塌成 "0.000 M"。
+const TOKEN_UNITS = [
+  { min: 1e6, div: 1e6, suffix: 'M', decimals: 3 },
+  { min: 1e3, div: 1e3, suffix: 'K', decimals: 1 },
+  { min: 0, div: 1, suffix: '', decimals: 0 },
+];
+function tokenUnit(v) {
+  const n = Math.abs(Number(v) || 0);
+  return TOKEN_UNITS.find(u => n >= u.min) || TOKEN_UNITS[TOKEN_UNITS.length - 1];
+}
+function fmtTokens(v) {
+  const u = tokenUnit(v);
+  const n = Number(v) / u.div;
+  const text = u.suffix
+    ? n.toLocaleString('zh-CN', { minimumFractionDigits: u.decimals, maximumFractionDigits: u.decimals })
+    : fmtNum(n);
+  return text + (u.suffix ? ' ' + u.suffix : '');
+}
+// 数轴单位随数据量级自适应: 名称与刻度用同一个单位, 避免 tooltip 写 "500" 而数轴写 "0.0005 M"
+function tokenAxis(values) {
+  let max = 0;
+  for (const v of values) {
+    const n = Math.abs(Number(v) || 0);
+    if (n > max) max = n;
+  }
+  const u = tokenUnit(max);
+  return {
+    name: 'Tokens' + (u.suffix ? '(' + u.suffix + ')' : ''),
+    formatter: x => (Number(x) / u.div).toLocaleString('zh-CN', { maximumFractionDigits: u.decimals }),
+  };
+}
+// 图表/卡片中的 tokens 展示自适应单位; 费用仍保留 4 位 (表格内明细用)
+function fmtMetric(v, metric) { return metric === 'cost' ? fmtCost(v) : fmtTokens(v); }
 
 // 按次计量行 (网页搜索 / 网页抓取 / OCR / 生图 ...): tokens 列是调用次数或张数
 function isCallRow(row) { return !!row && row.unit === 'call'; }
@@ -167,15 +199,6 @@ function priceCell(row) {
   return fmtPrice(v);
 }
 
-// 单价序列 (按时间先后记录的各档单价): 恒定 → "¥2.00"; 期间调价 → "¥2.00→¥5.00";
-// 档位过多时只标首尾, 避免 tooltip 过长
-function fmtRateSeq(seq) {
-  if (!seq || !seq.length) return '';
-  if (seq.length === 1) return fmtPrice(seq[0]);
-  if (seq.length <= 3) return seq.map(fmtPrice).join('→');
-  return fmtPrice(seq[0]) + '→…→' + fmtPrice(seq[seq.length - 1]);
-}
-
 // ═══════════════════════════════════════════
 // 聚合工具 (对 filtered 实时计算)
 // ═══════════════════════════════════════════
@@ -204,24 +227,20 @@ function aggregateByDate(rows, valueKey) {
     .sort((a, b) => a.period.localeCompare(b.period));
 }
 
-// 按粒度聚合 (日/周/月)
 // 按平台×模型分组, 类型归并到三桶 (缓存输入/输入/输出), 同时累计 tokens 与费用
 // 排序固定按 token 消耗量取 Top-15, 切换 token/费用 指标不改变模型顺序
 // priceCost: Σ(每行实时单价 × tokens) = Σ费用 × 1e6, 供加权均价 (元/1M tokens)
+// 不逐明细记录价格档位 (无需按日期排序); 均价一律由聚合后的费用/用量折算
 // rowsArg 缺省用当前筛选结果 (filtered), 传入则按给定行计算 → 便于单测
 function typeStackGroups(rowsArg) {
-  const map = new Map();  // label -> { label, tokens: Map, cost: Map, tokenTotal, costTotal, priceCost, priceSeq }
-  // 按日期升序: 单价序列要按时间先后记录各档价格 (恒定一档 / 调价多档)
+  const map = new Map();  // label -> { label, tokens: Map, cost: Map, tokenTotal, costTotal, priceCost }
   // 按次计费项没有 1M tokens 口径 → 不进入构成对比
-  const rows = [...(rowsArg || filtered)]
-    .filter(r => !isCallRow(r))
-    .sort((a, b) => String(a.bill_start).localeCompare(String(b.bill_start)));
+  const rows = (rowsArg || filtered).filter(r => !isCallRow(r));
   for (const r of rows) {
     const label = r.platform ? `${r.platform} · ${r.model || '(空)'}` : (r.model || '(空)');
     let g = map.get(label);
     if (!g) {
-      g = { label, tokens: new Map(), cost: new Map(), tokenTotal: 0, costTotal: 0,
-            priceCost: 0, priceSeq: {} };
+      g = { label, tokens: new Map(), cost: new Map(), tokenTotal: 0, costTotal: 0, priceCost: 0 };
       map.set(label, g);
     }
     const tokens = Number(r.tokens || 0);
@@ -230,12 +249,7 @@ function typeStackGroups(rowsArg) {
     g.cost.set(bucket, (g.cost.get(bucket) || 0) + Number(r.cost || 0));
     g.tokenTotal += tokens;
     g.costTotal += Number(r.cost || 0);
-    const price = effectiveUnitPrice(r);
-    g.priceCost += price * tokens;
-    if (price > 0) {                     // 金额为 0 的行不进序列
-      const seq = g.priceSeq[bucket] || (g.priceSeq[bucket] = []);
-      if (seq.indexOf(price) === -1) seq.push(price);
-    }
+    g.priceCost += effectiveUnitPrice(r) * tokens;
   }
   return [...map.values()]
     .filter(g => g.tokenTotal > 0 || g.costTotal > 0)
@@ -347,7 +361,7 @@ function renderSummary() {
   const dates = filtered.map(r => String(r.bill_start).slice(0, 10)).filter(Boolean).sort();
 
   document.getElementById('c-cost').textContent = fmtCost2(totalCost);
-  document.getElementById('c-tokens').textContent = fmtTokensM(totalTokens);
+  document.getElementById('c-tokens').textContent = fmtTokens(totalTokens);
   document.getElementById('c-records').textContent = fmtNum(filtered.length);
   document.getElementById('c-models').textContent = fmtNum(models.size);
   document.getElementById('c-platforms').textContent = fmtNum(platforms.size);
@@ -413,10 +427,11 @@ function renderTrend() {
       itemStyle: { color: P.tokens }, areaStyle: { opacity: 0.08 },
     },
   ];
+  const tokAxis = tokenAxis(tokenVals.filter(v => v != null));
   const yAxis = [
     { type: 'value', name: '费用(¥)', axisLabel: { fontSize: 10 } },
-    { type: 'value', name: 'Tokens(M)', splitLine: { show: false },
-      axisLabel: { fontSize: 10, formatter: v => (v / 1e6).toLocaleString('zh-CN', { maximumFractionDigits: 3 }) } },
+    { type: 'value', name: tokAxis.name, splitLine: { show: false },
+      axisLabel: { fontSize: 10, formatter: tokAxis.formatter } },
   ];
   if (hasCalls) {
     series.push({
@@ -452,7 +467,7 @@ function renderTrend() {
               v += ` <span style="color:${P.note}">(${parts})</span>`;
             }
           } else {
-            v = fmtTokensM(p.value);
+            v = fmtTokens(p.value);
           }
           s += '<br>' + p.marker + ' ' + p.seriesName + ': ' + v;
         }
@@ -503,7 +518,7 @@ function renderModelBar() {
         const tp = totalTokens ? (g.tokens / totalTokens * 100).toFixed(2) : '0.00';
         const cp = totalCost ? (g.cost / totalCost * 100).toFixed(2) : '0.00';
         return '<b>' + g.name + '</b><br>'
-             + 'Tokens: ' + fmtTokensM(g.tokens) + ' (' + tp + '%)<br>'
+             + 'Tokens: ' + fmtTokens(g.tokens) + ' (' + tp + '%)<br>'
              + '费用: ' + fmtCost2(g.cost) + ' (' + cp + '%)';
       },
     },
@@ -525,7 +540,7 @@ function renderModelBar() {
         itemStyle: { color: P.tokens, borderRadius: [0, 4, 4, 0] },
         barMaxWidth: 12,
         label: { show: true, position: 'right', color: P.label,
-                 formatter: p => fmtTokensM(rows[p.dataIndex].tokens), fontSize: 10 },
+                 formatter: p => fmtTokens(rows[p.dataIndex].tokens), fontSize: 10 },
       },
       {
         name: '费用', type: 'bar',
@@ -557,7 +572,16 @@ function renderStack() {
     const rate = g.priceCost / g.tokenTotal;
     return '¥' + rate.toLocaleString('zh-CN', { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + '/M';
   };
-  // 行内最顶端的非零段右侧显示均价标签 (只在该段处标注一次)
+  // 单类型加权均价: 该类型 Σ费用 / Σtokens × 1e6, 保留 2 位小数。用聚合后的费用与用量,
+  // 不按明细逐档展示单价变化 ("¥2→¥5"); 无用量时不显示。
+  const typeRateText = (g, type) => {
+    if (!g) return '';
+    const tokens = g.tokens.get(type) || 0;
+    if (!(tokens > 0)) return '';
+    const rate = (g.cost.get(type) || 0) * 1_000_000 / tokens;
+    return '¥' + rate.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '/M';
+  };
+  // 行内最顶端的非零段右侧显示模型整体均价标签 (只在该段处标注一次)
   const labelFor = (bucketIdx) => ({
     show: true, position: 'right', fontSize: 11, color: P.note,
     formatter: p => {
@@ -593,14 +617,10 @@ function renderStack() {
           const g = groups[groups.length - 1 - p.dataIndex];
           const abs = g ? (g[bucketMap].get(p.seriesName) || 0) : 0;
           s += '<br>' + p.marker + ' ' + p.seriesName + ': ' + fmtMetric(abs, metric) + ' (' + p.value + '%)';
-          // 该类型的实时单价 (费用/tokens): 区间内恒定显示单值, 变化时显示 "¥2→¥5"
-          const rate = g ? fmtRateSeq(g.priceSeq[p.seriesName]) : '';
-          if (rate) s += ' <span style="color:' + P.tipMuted + '">· 单价 ' + rate + '</span>';
+          const rate = typeRateText(g, p.seriesName);
+          if (rate) s += ' <span style="color:' + P.tipMuted + '">· ' + rate + '</span>';
         }
-        // 末尾追加整行均价
-        const g = groups[groups.length - 1 - params[0].dataIndex];
-        if (!g) return s;
-        return s + '<br><span style="color:' + P.tipMuted + '">均价: ' + avgRateText(g) + '</span>';
+        return s;
       },
     },
     legend: { bottom: 0 },
@@ -647,6 +667,10 @@ function renderUsageTrend() {
   // 图例平铺成若干行 (不翻页), 行数随容器宽度变化 → 据此预留底部空间, 否则会压住日期标签
   const legendRows = Math.ceil(groups.length /
     Math.max(1, Math.floor((el.clientWidth || 900) / 170)));
+  // Token 纵轴单位按「当日全部模型合计」的最大用量自适应, 与 tooltip 的 fmtTokens 同口径
+  const dayTotals = dates.map(d => groups.reduce(
+    (sum, g) => sum + ((g.daily.get(d) || {}).tokens || 0), 0));
+  const tokAxis = tokenAxis(dayTotals);
 
   chart.setOption({
     tooltip: {
@@ -665,15 +689,15 @@ function renderUsageTrend() {
       },
     },
     legend: { bottom: 0, type: 'plain', itemGap: 10, textStyle: { fontSize: 11 } },
-    // top 留出纵轴名称 (Tokens(M) / 费用(¥)) 的位置, 否则会被卡片标题压住;
+    // top 留出纵轴名称 (Tokens(K/M) / 费用(¥)) 的位置, 否则会被卡片标题压住;
     // bottom 先给 45° 日期标签留够高度, 再加图例行高, 避免两者重叠
     grid: { left: 70, right: 24, top: 46, bottom: 96 + legendRows * 22 },
     xAxis: { type: 'category', data: dates, axisLabel: { rotate: 45, fontSize: 10 } },
     yAxis: {
-      type: 'value', name: metric === 'cost' ? '费用(¥)' : 'Tokens(M)',
+      type: 'value', name: metric === 'cost' ? '费用(¥)' : tokAxis.name,
       axisLabel: { fontSize: 10, formatter: v => metric === 'cost'
         ? Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-        : (v / 1e6).toLocaleString('zh-CN', { maximumFractionDigits: 3 }) },
+        : tokAxis.formatter(v) },
     },
     series,
   }, true);
@@ -1039,7 +1063,7 @@ if (typeof window !== 'undefined') {
   window.__reportTest = {
     bucketIndex, bucketType, isCallRow, effectiveUnitPrice,
     groupSum, aggregateByDate, periodKey, periodSum, typeStackGroups, dailyUsageGroups,
-    niceAxis, fmtPrice, fmtRateSeq, priceCell,
-    fmtNum, fmtCost, fmtCost2, fmtTokensM, fmtMetric,
+    niceAxis, fmtPrice, priceCell,
+    fmtNum, fmtCost, fmtCost2, fmtTokens, fmtMetric, tokenUnit, tokenAxis,
   };
 }

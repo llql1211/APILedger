@@ -153,12 +153,17 @@ class TestBuildHtml:
         assert '<button data-m="cost">费用</button>' in html
         assert html.index('id="chart-usage"') < html.index('id="chart-price"')
 
-    def test_stack_tooltip_shows_unit_price(self, seeded_db):
-        """构成对比 tooltip: 各类型单价, 期间调价按 "¥2.00→¥5.00" 展示"""
+    def test_stack_tooltip_shows_per_type_average(self, seeded_db):
+        """构成对比 tooltip: 各类型行显示自身加权均价 (2 位小数), 不展示调价过程;
+        底部整行均价移除, 条形右侧模型整体均价保留"""
         html = build_html(seeded_db)
-        assert "function fmtRateSeq" in html
-        assert "join('→')" in html
-        assert "· 单价 " in html
+        assert "function fmtRateSeq" not in html
+        assert "· 单价 " not in html
+        assert "const typeRateText = (g, type)" in html
+        assert "minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '/M'" in html
+        assert "均价：" not in html               # 类型行价格不带「均价：」前缀
+        assert "'均价: '" not in html            # 底部整行均价已移除
+        assert "avgRateText(g)" in html          # 条形右侧仍标注模型整体均价
 
     def test_theme_switching_wired(self, seeded_db):
         """浅色/暗色双主题: 声明支持两套配色, 图表按主题注册并重建, 选择可记忆
@@ -220,6 +225,18 @@ class TestComputedPriceDisplay:
     def test_history_records_title(self, seeded_db):
         html = build_html(seeded_db)
         assert '<h3 class="table-title">历史记录</h3>' in html
+
+
+class TestTokenUsageDisplay:
+    """token 用量自适应单位: 不再强制折算成 M + 3 位小数"""
+
+    def test_adaptive_token_units_wired(self, seeded_db):
+        html = build_html(seeded_db)
+        assert "function tokenUnit(v)" in html
+        assert "function fmtTokens(v)" in html
+        assert "function tokenAxis(values)" in html
+        assert "fmtTokensM" not in html
+        assert "Tokens(M)" not in html
 
 
 def _extract_data(html: str) -> str:

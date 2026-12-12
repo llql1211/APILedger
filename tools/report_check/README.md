@@ -40,11 +40,11 @@ node tools/report_check/check.mjs data/report.html
 6. 均价曲线每个点都等于当日该模型的 费用/用量 折算均价（元/百万 tokens），且不混入按次计费行 ——
    均价口径错了会在这里暴露
 7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
-8. 各图表 tooltip 文案不含 `undefined` / `NaN`
+8. 各图表 tooltip 文案不含 `undefined` / `NaN`；构成对比 tooltip 的类型行带 2 位小数自身均价，无底部整行均价与调价过程
 9. 空态（筛选无结果 / 金额全为 0 / 只有按次计费行）不抛异常，且给出对应空态提示
 10. `window.__reportTest` 暴露的纯函数（`bucketType` / `aggregateByDate` / `periodSum` /
    `dailyUsageGroups` / `effectiveUnitPrice` / `isCallRow` 等）可直接调用且口径正确 —— 报告脚本已外置到 `src/report.js`，
-   后续单测可直接用这个钩子，不必整段脚本跑
+   后续单测可直接用这个钩子；其中 fmtTokens / tokenAxis 校验 token 用量的自适应单位（<1K 整数 / ≥1K 保留 1 位 K / ≥1M 保留 3 位 M），数轴名称与刻度同口径
 
 ## 限制
 

@@ -348,6 +348,20 @@ if (!ROWS.length) {
     }
   }
   ok(textBad.length === 0, '各图表 tooltip 文案不含 undefined / NaN', textBad);
+
+  // ── 构成对比 tooltip: 类型行末尾是自身加权均价 (2 位小数), 无底部整行均价 / 调价过程 ──
+  const stackOpt = env.options['chart-stack'];
+  if (stackOpt) {
+    const i = Math.floor(stackOpt.series[0].data.length / 2);
+    const params = stackOpt.series.map(s => ({ axisValue: stackOpt.yAxis.data[i], dataIndex: i,
+      seriesName: s.name, marker: '■', value: s.data[i] }));
+    const out = String(stackOpt.tooltip.formatter(params));
+    const rates = out.match(/¥[\d,]+\.\d{2}\/M/g) || [];
+    ok(rates.length > 0 && !out.includes('均价: ') && !out.includes('→')
+       && !/undefined|NaN/.test(out),
+       '构成对比 tooltip 类型行带 2 位小数均价, 无底部整行均价 / 调价过程',
+       [`检查 ${rates.length} 行`, `输出: ${out.slice(0, 220)}`]);
+  }
 }
 
 // ═══════════════════════════════════════════
@@ -470,6 +484,21 @@ if (T) {
      '单价精度: 默认 2 位, 折算误差吸附, 0.115 保留 3 位',
      [`3 → ${T.fmtPrice(3)}`, `2.0001 → ${T.fmtPrice(2.0001)}`,
       `0.115 → ${T.fmtPrice(0.115)}`, `2.001265 → ${T.fmtPrice(2.001265)}`]);
+
+  ok(T.fmtTokens(500) === '500'
+     && T.fmtTokens(1500) === '1.5 K'
+     && T.fmtTokens(1_500_000) === '1.500 M'
+     && T.fmtTokens(0) === '0',
+     'token 用量自适应单位: <1K 整数 / ≥1K 保留 1 位 / ≥1M 保留 3 位',
+     [`500 → ${T.fmtTokens(500)}`, `1500 → ${T.fmtTokens(1500)}`,
+      `1500000 → ${T.fmtTokens(1_500_000)}`]);
+
+  const axisK = T.tokenAxis([500, 1500, 2300]);
+  const axisM = T.tokenAxis([2_000_000, 3_000_000]);
+  ok(axisK.name === 'Tokens(K)' && axisK.formatter(1500) === '1.5'
+     && axisM.name === 'Tokens(M)' && axisM.formatter(2_500_000) === '2.5',
+     'token 数轴单位随数据量级自适应, 轴名与刻度同口径',
+     [`K: ${axisK.name} ${axisK.formatter(1500)}`, `M: ${axisM.name} ${axisM.formatter(2_500_000)}`]);
 
   const usageRows = [
     { bill_start: '2026-08-01', platform: 'P', model: 'A', tokens: 100, cost: 10 },

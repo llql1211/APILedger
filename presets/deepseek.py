@@ -96,13 +96,15 @@ MODEL_MAP = {
 # deepseek-flash 是官方不带宽度的别名, 与 Paratera 的带版本名对齐:
 #   2026-09-11 及以前 → V4-Flash (V4.1-Flash 于 2026-09-12 上线)
 #   2026-09-12 ~ 2026-10-16 → V4.1-Flash
-#   2026-10-17 起 → V4.1-Flash-1017
+#   2026-10-17 ~ 2026-12-13 → V4.1-Flash-1017
+#   2026-12-14 起 → V4.1-Flash-1214
 # history 的 until 含当日。
 MODEL_MAP_BY_DATE = {
     "deepseek-flash": [
         {"until": "2026-09-11", "name": "DeepSeek-V4-Flash"},
         {"until": "2026-10-16", "name": "DeepSeek-V4.1-Flash"},
-        {"until": "2099-12-31", "name": "DeepSeek-V4.1-Flash-1017"},
+        {"until": "2026-12-13", "name": "DeepSeek-V4.1-Flash-1017"},
+        {"until": "2099-12-31", "name": "DeepSeek-V4.1-Flash-1214"},
     ],
 }
 

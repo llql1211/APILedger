@@ -120,6 +120,17 @@ class TestModelAlias:
             deepseek, "deepseek-flash", "2026-11-02T00:00:00+08:00"
         ) == "DeepSeek-V4.1-Flash-1017"
 
+    def test_flash_1017_until_1213(self, deepseek):
+        assert self._model(
+            deepseek, "deepseek-flash", "2026-12-13T00:00:00+08:00"
+        ) == "DeepSeek-V4.1-Flash-1017"
+
+    def test_flash_transition_day_maps_to_1214(self, deepseek):
+        """账单按自然日聚合, 12-14 起整日归 1214"""
+        assert self._model(
+            deepseek, "deepseek-flash", "2026-12-14T00:00:00+08:00"
+        ) == "DeepSeek-V4.1-Flash-1214"
+
     def test_flash_before_v41_is_v4(self, deepseek):
         assert self._model(
             deepseek, "deepseek-flash", "2026-06-22T00:00:00+08:00"

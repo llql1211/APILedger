@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import zipfile
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -47,21 +48,73 @@ class InputPrepError(Exception):
     """预设的 prepare_input 钩子展开原始账单失败时抛出。"""
 
 
-def scan_input_files() -> List[str]:
-    """扫描 input/ 目录, 返回所有 .xlsx / .csv / .zip 文件路径 (按修改时间排序)"""
-    if not os.path.isdir(INPUT_DIR):
+def _scan_dir(directory: str) -> List[str]:
+    """扫描单个目录 (不递归) 下的账单文件, 按修改时间排序。"""
+    if not os.path.isdir(directory):
         return []
 
     files = []
-    for f in os.listdir(INPUT_DIR):
+    for f in os.listdir(directory):
         lower = f.lower()
         if lower.endswith(SUPPORTED_EXTENSIONS) and not f.startswith("~$"):
-            full = os.path.join(INPUT_DIR, f)
+            full = os.path.join(directory, f)
             if os.path.isfile(full):
                 files.append(full)
 
-    files.sort(key=lambda p: os.path.getmtime(p))
+    files.sort(key=os.path.getmtime)
     return files
+
+
+def scan_input_files() -> List[str]:
+    """扫描 input/ 目录, 返回所有 .xlsx / .csv / .zip 文件路径 (按修改时间排序)"""
+    return _scan_dir(INPUT_DIR)
+
+
+def is_in_input_dir(path: str) -> bool:
+    """判断路径是否位于 input/ 内 (input/ 是暂存区, 导入后文件会被移走)。"""
+    base = os.path.normcase(os.path.abspath(INPUT_DIR))
+    target = os.path.normcase(os.path.abspath(path))
+    return target == base or target.startswith(base + os.sep)
+
+
+def collect_input_files(paths: Optional[List[str]] = None) -> List[str]:
+    """
+    把命令行给出的路径 (文件或目录, 可多个) 展开为待处理文件列表。
+
+    paths 为空时扫描 data/input/。目录只扫描一层, 跳过 Excel 临时文件;
+    显式指定的文件必须存在且后缀受支持。结果按修改时间排序并去重,
+    与扫描 input/ 时的语义一致。
+
+    路径不存在或不支持时抛出 FileNotFoundError / ValueError, 由调用方转成
+    友好的命令行错误。
+    """
+    if not paths:
+        return scan_input_files()
+
+    files: List[str] = []
+    for raw in paths:
+        path = os.path.abspath(os.path.expanduser(str(raw)))
+        if os.path.isdir(path):
+            files.extend(_scan_dir(path))
+        elif os.path.isfile(path):
+            name = os.path.basename(path)
+            if name.startswith("~$") or not name.lower().endswith(SUPPORTED_EXTENSIONS):
+                raise ValueError(
+                    f"不支持的文件类型: {path} (仅支持 .xlsx / .csv / .zip)"
+                )
+            files.append(path)
+        else:
+            raise FileNotFoundError(f"路径不存在: {path}")
+
+    unique: List[str] = []
+    seen: set = set()
+    for path in files:
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    unique.sort(key=os.path.getmtime)
+    return unique
 
 
 def read_xlsx(filepath: str) -> List[Dict[str, Any]]:
@@ -172,7 +225,10 @@ class InputPrepContext:
 
 
 def normalize_input_file(
-    filepath: str, archive_raw: bool = True, presets: Optional[List[Any]] = None
+    filepath: str,
+    archive_raw: bool = True,
+    presets: Optional[List[Any]] = None,
+    keep_source: bool = False,
 ) -> Optional[str]:
     """
     在读取前让预设展开原始账单 (zip / 平台导出命名), 并重命名为规范文件名。
@@ -180,6 +236,9 @@ def normalize_input_file(
     返回规范化后的文件路径; 没有预设声明 prepare_input 或未命中时返回 None
     (调用方按普通 csv/xlsx 处理)。原始文件默认移至 data/raw/ 留档,
     archive_raw=False (dry-run) 时保留在原处。
+
+    keep_source=True (命令行指定 input/ 之外的路径) 时改为复制到 raw/,
+    原位置文件保留, 由调用方在导入成功后决定是否删除。
     """
     filename = os.path.basename(filepath)
     preset_list = presets if presets is not None else load_all_presets()
@@ -200,49 +259,107 @@ def normalize_input_file(
         if os.path.abspath(filepath) == prepared:
             return prepared
         if archive_raw:
-            _archive_raw_file(filepath)
+            _archive_raw_file(filepath, keep_source=keep_source)
         print(f"  [重命名] {filename} -> {os.path.basename(prepared)}", flush=True)
         return prepared
     return None
 
 
-def normalize_input_files(archive_raw: bool = True) -> List[str]:
-    """
-    扫描 input/, 展开所有可识别的原始账单并返回待导入文件列表。
+@dataclass
+class PreparedInput:
+    """一个待导入文件: path 为规范文件名, sources 为展开它的所有原始路径。"""
 
-    两个原始文件展开成同一规范文件名时, 以最后处理的为准 (只导入一次)。
+    path: str
+    sources: List[str] = field(default_factory=list)
+
+
+def prepare_input_files(
+    files: List[str], archive_raw: bool = True, keep_source: bool = False
+) -> List[PreparedInput]:
+    """
+    展开并规范化给定的原始账单, 返回待导入文件列表。
+
+    两个原始文件展开成同一规范文件名时只导入一次 (内容以最后处理的为准),
+    它们的来源路径都记在 sources 中, 供 --delete-source 清理。
     """
     os.makedirs(INPUT_DIR, exist_ok=True)
     preset_list = load_all_presets()
-    files: List[str] = []
-    for path in scan_input_files():
+    prepared_list: List[PreparedInput] = []
+    index: Dict[str, PreparedInput] = {}
+
+    for path in files:
         try:
             prepared = normalize_input_file(
-                path, archive_raw=archive_raw, presets=preset_list
+                path,
+                archive_raw=archive_raw,
+                presets=preset_list,
+                keep_source=keep_source,
             )
         except InputPrepError as e:
             print(f"  [错误] {e}", flush=True)
             prepared = None
-        files.append(prepared or path)
 
-    # 去重: 同一规范文件被多个原始文件展开时只导入一次
-    unique: List[str] = []
-    seen: set = set()
-    for path in files:
-        key = os.path.normcase(os.path.abspath(path))
-        if key not in seen:
-            seen.add(key)
-            unique.append(path)
-    return unique
+        target = prepared or path
+        key = os.path.normcase(os.path.abspath(target))
+        if key in index:
+            if path not in index[key].sources:
+                index[key].sources.append(path)
+            continue
+
+        item = PreparedInput(path=target, sources=[path])
+        index[key] = item
+        prepared_list.append(item)
+    return prepared_list
 
 
-def _archive_raw_file(filepath: str) -> None:
-    """把展开前的原始下载文件移至 data/raw/ 留档 (同名覆盖)。"""
+def normalize_input_files(
+    archive_raw: bool = True, files: Optional[List[str]] = None
+) -> List[str]:
+    """
+    展开所有可识别的原始账单并返回待导入文件列表。
+
+    files 省略时扫描 input/; 两个原始文件展开成同一规范文件名时只导入一次。
+    保留旧接口, 需要来源信息 (--delete-source) 时用 prepare_input_files。
+    """
+    if files is None:
+        files = scan_input_files()
+    return [item.path for item in prepare_input_files(files, archive_raw=archive_raw)]
+
+
+def _archive_raw_file(filepath: str, keep_source: bool = False) -> None:
+    """
+    把展开前的原始下载文件留档到 data/raw/ (同名覆盖)。
+
+    keep_source=False 时移走原文件; keep_source=True 且文件在 input/ 之外时
+    复制一份、原文件保留。input/ 内的文件始终移走 (input/ 是暂存区)。
+    """
     os.makedirs(RAW_DIR, exist_ok=True)
     dest = os.path.join(RAW_DIR, os.path.basename(filepath))
     if os.path.exists(dest):
         os.remove(dest)
-    shutil.move(filepath, dest)
+    if keep_source and not is_in_input_dir(filepath):
+        shutil.copy2(filepath, dest)
+    else:
+        shutil.move(filepath, dest)
+
+
+def discard_source_files(sources: List[str]) -> None:
+    """
+    导入成功后删除原位置的来源文件 (--delete-source)。
+
+    input/ 内的文件已由归档移走, 跳过; 删除失败只提示, 不影响导入结果。
+    """
+    for path in sources:
+        if is_in_input_dir(path):
+            continue
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            print(f"  [警告] 无法删除原文件 {path}: {e}", flush=True)
+            continue
+        print(f"  [删除原文件] {path}", flush=True)
 
 
 def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
@@ -463,16 +580,22 @@ def _post_process(records: List[Dict[str, Any]]):
         print(f"     过滤: {filtered} 条（无 tokens 且无费用）", flush=True)
 
 
-def archive_file(filepath: str) -> str:
+def archive_file(filepath: str, keep_source: bool = False) -> str:
     """
-    将文件移至 archive/ 目录。
+    将文件归档到 archive/ 目录。
     保持原文件名不变，若目标已存在则覆盖。
+
+    keep_source=False 时移走文件; keep_source=True 且文件在 input/ 之外时
+    复制一份、原文件保留 (命令行指定路径的默认行为)。
     返回归档后的文件名。
     """
     os.makedirs(ARCHIVE_DIR, exist_ok=True)
     dest_name = os.path.basename(filepath)
     dest = os.path.join(ARCHIVE_DIR, dest_name)
-    shutil.move(filepath, dest)
+    if keep_source and not is_in_input_dir(filepath):
+        shutil.copy2(filepath, dest)
+    else:
+        shutil.move(filepath, dest)
     return dest_name
 
 
@@ -513,7 +636,11 @@ def _print_kept(kept_rows: List[Dict[str, Any]]) -> None:
 
 
 def process_single_file_replace(
-    db: Database, filepath: str, dry_run: bool = False, replace_lower: bool = False
+    db: Database,
+    filepath: str,
+    dry_run: bool = False,
+    replace_lower: bool = False,
+    keep_source: bool = False,
 ) -> Dict[str, Any]:
     """
     单文件导入 (替换模式): 新账单替换同平台、日期范围重叠的旧账单。
@@ -527,6 +654,9 @@ def process_single_file_replace(
     新值 ≥ 旧值才生效, 更低则保留旧值并打印清单 (replace_lower=True 时强制以新值为准)。
     互补数据 (同平台但文件名日期区段不重叠) 不受影响, 保持累加。
     同一文件重复导入时, 其结果幂等。
+
+    keep_source=True 时归档用复制, 原位置文件保留 (命令行传入外部路径时使用,
+    删除由调用方在成功后决定)。
 
     返回:
     {
@@ -542,13 +672,15 @@ def process_single_file_replace(
     }
     """
     # 原始账单 (zip / 平台导出命名) 先展开并重命名, 再按规范文件名导入
-    filepath = normalize_input_file(filepath, archive_raw=not dry_run) or filepath
+    filepath = normalize_input_file(
+        filepath, archive_raw=not dry_run, keep_source=keep_source
+    ) or filepath
     filename = os.path.basename(filepath)
     records = parse_records_from_file(filepath)
 
     if not records:
         if not dry_run:
-            archive_file(filepath)
+            archive_file(filepath, keep_source=keep_source)
         return {
             "filename": filename, "platforms": [], "date_range": None,
             "replaced": [], "merged": [], "records": 0, "deleted": 0,
@@ -586,7 +718,7 @@ def process_single_file_replace(
         prefer_new=replace_lower,
     )
     _print_kept(result["kept_rows"])
-    archive_file(filepath)
+    archive_file(filepath, keep_source=keep_source)
 
     return {
         "filename": filename, "platforms": platforms, "date_range": new_range,
@@ -597,7 +729,7 @@ def process_single_file_replace(
 
 
 def process_single_file(
-    db: Database, filepath: str
+    db: Database, filepath: str, keep_source: bool = False
 ) -> Dict[str, Any]:
     """
     单文件两阶段导入:
@@ -618,13 +750,15 @@ def process_single_file(
         "conflicts": List[conflict],
     }
     """
-    filepath = normalize_input_file(filepath, archive_raw=False) or filepath
+    filepath = normalize_input_file(
+        filepath, archive_raw=False, keep_source=keep_source
+    ) or filepath
     filename = os.path.basename(filepath)
 
     # 空文件直接归档
     records = parse_records_from_file(filepath)
     if not records:
-        archive_file(filepath)
+        archive_file(filepath, keep_source=keep_source)
         return {
             "filename": filename,
             "new_count": 0, "merge_count": 0, "same_count": 0,
@@ -657,6 +791,7 @@ def commit_import(
     file_result: Dict[str, Any],
     force_overwrite_conflicts: bool = False,
     overwrite_rows: Optional[List[Dict[str, Any]]] = None,
+    keep_source: bool = False,
 ) -> int:
     """
     第二阶段执行：确认导入。
@@ -683,5 +818,5 @@ def commit_import(
             written += db.replace_keys_batch(conflict_rows)
 
     # 归档
-    archive_file(filepath)
+    archive_file(filepath, keep_source=keep_source)
     return written

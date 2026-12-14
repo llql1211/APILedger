@@ -118,6 +118,100 @@ class TestMainImport:
         assert not os.path.exists(os.path.join(str(out_dir), "report.html"))
 
 
+class TestExternalPath:
+    """命令行指定 input/ 之外的路径: 默认复制归档保留原文件, --delete-source 删除"""
+
+    def test_external_file_kept(self, main_env, capsys, monkeypatch, tmp_path):
+        (_, archive_dir), factory, _ = main_env
+        src = str(tmp_path / "downloads" / "paratera_2026-08-01_2026-08-31.csv")
+        os.makedirs(os.path.dirname(src))
+        factory(src, [make_paratera_row(desc="输入:1,000tokens", cost=0.5)])
+
+        run_main(monkeypatch, "--no-open", src)
+        out = capsys.readouterr().out
+        assert "发现 1 个待导入文件" in out
+        assert "导入完成" in out
+        assert os.path.exists(src)  # 默认保留原位置文件
+        assert os.path.exists(os.path.join(archive_dir, os.path.basename(src)))
+
+    def test_external_file_delete_source(self, main_env, capsys, monkeypatch, tmp_path):
+        (_, archive_dir), factory, _ = main_env
+        src = str(tmp_path / "downloads" / "paratera_2026-08-01_2026-08-31.csv")
+        os.makedirs(os.path.dirname(src))
+        factory(src, [make_paratera_row(desc="输入:1,000tokens", cost=0.5)])
+
+        run_main(monkeypatch, "--no-open", "--delete-source", src)
+        out = capsys.readouterr().out
+        assert "[删除原文件]" in out
+        assert not os.path.exists(src)
+        assert os.path.exists(os.path.join(archive_dir, os.path.basename(src)))
+
+    def test_external_raw_file_kept_and_archived_both(
+        self, main_env, capsys, monkeypatch, tmp_path
+    ):
+        """原始导出名需要重命名: raw/ 留原始文件, archive/ 留规范文件, 原位置保留"""
+        import importer
+
+        (_, archive_dir), factory, _ = main_env
+        raw_name = "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv"
+        src = str(tmp_path / "downloads" / raw_name)
+        os.makedirs(os.path.dirname(src))
+        factory(src, [make_paratera_row(bill_start="2026-11-06 23:00:00")])
+
+        run_main(monkeypatch, "--no-open", src)
+        canonical = "paratera_2026-11-01_2026-11-06.csv"
+        assert os.path.exists(src)
+        assert os.path.exists(os.path.join(importer.RAW_DIR, raw_name))
+        assert os.path.exists(os.path.join(archive_dir, canonical))
+
+    def test_external_raw_file_delete_source(
+        self, main_env, capsys, monkeypatch, tmp_path
+    ):
+        import importer
+
+        (_, archive_dir), factory, _ = main_env
+        raw_name = "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv"
+        src = str(tmp_path / "downloads" / raw_name)
+        os.makedirs(os.path.dirname(src))
+        factory(src, [make_paratera_row(bill_start="2026-11-06 23:00:00")])
+
+        run_main(monkeypatch, "--no-open", "--delete-source", src)
+        canonical = "paratera_2026-11-01_2026-11-06.csv"
+        assert not os.path.exists(src)
+        assert os.path.exists(os.path.join(importer.RAW_DIR, raw_name))
+        assert os.path.exists(os.path.join(archive_dir, canonical))
+
+    def test_external_directory_scanned(self, main_env, capsys, monkeypatch, tmp_path):
+        (_, archive_dir), factory, _ = main_env
+        folder = tmp_path / "downloads"
+        folder.mkdir()
+        for start, end in (("2026-08-01", "2026-08-31"), ("2026-09-01", "2026-09-30")):
+            factory(str(folder / f"paratera_{start}_{end}.csv"), [make_paratera_row()])
+
+        run_main(monkeypatch, "--no-open", str(folder))
+        out = capsys.readouterr().out
+        assert "发现 2 个待导入文件" in out
+        assert len(os.listdir(archive_dir)) == 2
+        assert len(os.listdir(folder)) == 2  # 默认保留原文件
+
+    def test_dry_run_keeps_external_source(self, main_env, capsys, monkeypatch, tmp_path):
+        (_, archive_dir), factory, _ = main_env
+        src = str(tmp_path / "downloads" / "paratera_2026-08-01_2026-08-31.csv")
+        os.makedirs(os.path.dirname(src))
+        factory(src, [make_paratera_row()])
+
+        run_main(monkeypatch, "--dry-run", "--delete-source", src)
+        assert os.path.exists(src)
+        assert os.listdir(archive_dir) == []
+
+    def test_missing_path_errors(self, main_env, capsys, monkeypatch, tmp_path):
+        missing = str(tmp_path / "nope.csv")
+        with pytest.raises(SystemExit) as exc:
+            run_main(monkeypatch, missing)
+        assert exc.value.code == 2
+        assert "路径不存在" in capsys.readouterr().err
+
+
 class TestReplaceImportFlow:
     """默认流程: 新账单替换同平台日期重叠的旧账单"""
 

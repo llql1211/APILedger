@@ -2,14 +2,17 @@
 APILedger - API 账单管理工具 (命令行入口)
 
 使用流程:
-  1. 将 xlsx / csv / zip 账单文件放入 data/input/ 文件夹
+  1. 将 xlsx / csv / zip 账单文件放入 data/input/ 文件夹, 或直接指定路径
   2. 运行 pixi run start (等价于 pixi run python src/main.py)
-     - 自动扫描导入 input/ 中的账单文件
+     - 自动扫描导入 input/ 中的账单文件; 也可传入文件 / 目录路径
      - 同平台、文件名日期区段重叠的旧账单被新账单替换; 仅部分重叠时逐 key 合并
        (新旧都有且新值更低时默认保留旧值, 视为部分导出)
      - 完成后生成 data/report.html 并自动用浏览器打开
+     - 指定路径导入时默认保留原文件; --delete-source 在成功后删除原位置文件
 
 命令行参数:
+    [路径 ...]     账单文件或目录 (可多个), 省略时扫描 data/input/
+    --delete-source  指定路径导入成功后删除原位置文件 (默认保留)
     --legacy       走旧的冲突裁决流程 (逐条询问覆盖 / 跳过)
     --force        冲突全部覆盖, 不询问 (仅 --legacy 下生效)
     --yes          冲突全部跳过, 不询问 (仅 --legacy 下生效, 适合脚本)
@@ -24,10 +27,11 @@ import os
 import sys
 import webbrowser
 
-import importer
 from db import Database
 from importer import (
-    normalize_input_files,
+    collect_input_files,
+    discard_source_files,
+    prepare_input_files,
     process_single_file,
     process_single_file_replace,
     commit_import,
@@ -103,33 +107,39 @@ def ask_conflicts(conflicts: list, filename: str) -> tuple:
 # ═══════════════════════════════════════════════════
 
 def run_import_replace(
-    db: Database, dry_run: bool = False, replace_lower: bool = False
+    db: Database,
+    files: list,
+    dry_run: bool = False,
+    replace_lower: bool = False,
+    delete_source: bool = False,
 ) -> dict:
     """
-    扫描 input/ 目录, 按"新账单替换旧账单"方式导入所有文件。
+    按"新账单替换旧账单"方式导入给定文件列表。
 
     每个文件: 同平台、文件名日期区段重叠的旧账单被替换; 区段不重叠的累加。
     仅部分重叠的旧账单逐 key 合并, 新值更低时默认保留旧值 (replace_lower 强制以新值为准)。
+    input/ 之外的来源文件默认复制归档、保留原文件; delete_source=True 时
+    导入成功后删除原位置文件。
     返回统计 dict。
     """
-    os.makedirs(importer.INPUT_DIR, exist_ok=True)
-    files = normalize_input_files(archive_raw=not dry_run)
+    prepared = prepare_input_files(files, archive_raw=not dry_run, keep_source=True)
 
-    if not files:
-        print("input/ 目录中没有待导入文件。")
+    if not prepared:
+        print("没有待导入文件。")
         return {"files": 0, "records": 0, "written": 0, "replaced": 0,
                 "merged": 0, "kept": 0, "errors": 0}
 
-    print(f"发现 {len(files)} 个待导入文件 (同平台日期重叠的旧账单将被替换/合并)\n")
+    print(f"发现 {len(prepared)} 个待导入文件 (同平台日期重叠的旧账单将被替换/合并)\n")
 
-    stats = {"files": len(files), "records": 0, "written": 0, "replaced": 0,
+    stats = {"files": len(prepared), "records": 0, "written": 0, "replaced": 0,
              "merged": 0, "kept": 0, "errors": 0}
 
-    for fpath in files:
-        fname = os.path.basename(fpath)
+    for item in prepared:
+        fname = os.path.basename(item.path)
         try:
             res = process_single_file_replace(
-                db, fpath, dry_run=dry_run, replace_lower=replace_lower
+                db, item.path, dry_run=dry_run,
+                replace_lower=replace_lower, keep_source=True,
             )
         except NoPresetError as e:
             print(f"\n  [跳过] {fname}: 无匹配预设")
@@ -151,6 +161,8 @@ def run_import_replace(
 
         if not dry_run:
             print(f"  已写入 {res['written']} 条, 文件已归档\n")
+            if delete_source:
+                discard_source_files(item.sources)
 
     _print_import_summary(stats, dry_run)
     return stats
@@ -178,28 +190,36 @@ def _print_import_summary(stats: dict, dry_run: bool) -> None:
 # 导入流程 (旧: 冲突裁决, --legacy)
 # ═══════════════════════════════════════════════════
 
-def run_import_legacy(db: Database, mode: str = "ask", dry_run: bool = False) -> dict:
+def run_import_legacy(
+    db: Database,
+    files: list,
+    mode: str = "ask",
+    dry_run: bool = False,
+    delete_source: bool = False,
+) -> dict:
     """
-    扫描 input/ 目录并导入所有文件。
+    按旧冲突裁决流程导入给定文件列表。
 
     mode: 'ask' (逐条询问) / 'force' (全部覆盖) / 'skip' (全部跳过)
+    指定路径默认复制归档、保留原文件; delete_source=True 时导入成功后删除。
     返回统计 dict。
     """
-    os.makedirs(importer.INPUT_DIR, exist_ok=True)
-    files = normalize_input_files(archive_raw=not dry_run)
+    prepared = prepare_input_files(files, archive_raw=not dry_run, keep_source=True)
 
-    if not files:
-        print("input/ 目录中没有待导入文件。")
+    if not prepared:
+        print("没有待导入文件。")
         return {"new": 0, "merge": 0, "same": 0, "conflicts": 0, "errors": 0, "files": 0}
 
-    print(f"发现 {len(files)} 个待导入文件\n")
+    print(f"发现 {len(prepared)} 个待导入文件\n")
 
-    stats = {"new": 0, "merge": 0, "same": 0, "conflicts": 0, "errors": 0, "files": len(files)}
+    stats = {"new": 0, "merge": 0, "same": 0, "conflicts": 0, "errors": 0,
+             "files": len(prepared)}
 
-    for fpath in files:
+    for item in prepared:
+        fpath = item.path
         fname = os.path.basename(fpath)
         try:
-            res = process_single_file(db, fpath)
+            res = process_single_file(db, fpath, keep_source=True)
         except NoPresetError as e:
             print(f"\n  [跳过] {fname}: 无匹配预设")
             for line in str(e).splitlines():
@@ -233,10 +253,16 @@ def run_import_legacy(db: Database, mode: str = "ask", dry_run: bool = False) ->
         if n_conflicts > 0:
             if mode == "force":
                 print(f"  --force 模式: 覆盖 {n_conflicts} 条冲突")
-                written = commit_import(db, fpath, res, force_overwrite_conflicts=True)
+                written = commit_import(
+                    db, fpath, res, force_overwrite_conflicts=True,
+                    keep_source=True,
+                )
             elif mode == "skip":
                 print(f"  跳过 {n_conflicts} 条冲突 (仅写入新增)")
-                written = commit_import(db, fpath, res, force_overwrite_conflicts=False)
+                written = commit_import(
+                    db, fpath, res, force_overwrite_conflicts=False,
+                    keep_source=True,
+                )
             else:
                 overwrite, aborted = ask_conflicts(conflicts, fname)
                 if aborted:
@@ -253,11 +279,16 @@ def run_import_legacy(db: Database, mode: str = "ask", dry_run: bool = False) ->
                     db, fpath, res,
                     force_overwrite_conflicts=False,
                     overwrite_rows=overwrite,
+                    keep_source=True,
                 )
         else:
-            written = commit_import(db, fpath, res, force_overwrite_conflicts=True)
+            written = commit_import(
+                db, fpath, res, force_overwrite_conflicts=True, keep_source=True
+            )
 
         print(f"  已写入 {written} 条, 文件已归档\n")
+        if delete_source:
+            discard_source_files(item.sources)
         stats["new"] += n_new
         stats["merge"] += n_merge
         stats["same"] += n_same
@@ -297,6 +328,14 @@ def main():
         sys.stdout.reconfigure(errors="replace")
 
     parser = argparse.ArgumentParser(description="APILedger - API 账单管理")
+    parser.add_argument(
+        "paths", nargs="*", metavar="路径",
+        help="账单文件或目录 (可多个); 省略时扫描 data/input/",
+    )
+    parser.add_argument(
+        "--delete-source", action="store_true",
+        help="指定路径导入成功后删除原位置文件 (默认保留; data/input/ 内的文件始终移走)",
+    )
     parser.add_argument("--legacy", action="store_true",
                         help="走旧的冲突裁决流程 (逐条询问覆盖 / 跳过)")
     parser.add_argument("--force", action="store_true", help="有冲突时强制覆盖, 不询问 (仅 --legacy)")
@@ -311,6 +350,15 @@ def main():
     if args.force and args.yes:
         parser.error("--force 与 --yes 不能同时使用")
 
+    try:
+        files = collect_input_files(args.paths)
+    except (FileNotFoundError, ValueError) as e:
+        parser.error(str(e))
+
+    if args.delete_source and not args.paths:
+        print("提示: 未指定路径, data/input/ 中的文件归档后本就会移走,"
+              " --delete-source 无额外作用")
+
     db = Database()
     db.connect()
     try:
@@ -323,13 +371,15 @@ def main():
                 mode = "ask"
             if args.replace_lower:
                 print("提示: --replace-lower 仅在默认替换流程生效, 本次已忽略")
-            run_import_legacy(db, mode=mode, dry_run=args.dry_run)
+            run_import_legacy(db, files, mode=mode, dry_run=args.dry_run,
+                              delete_source=args.delete_source)
         else:
             if args.force or args.yes:
                 print("提示: --force / --yes 仅在 --legacy 下生效, 本次已忽略"
                       " (默认流程为替换/合并重叠旧账单)")
-            run_import_replace(db, dry_run=args.dry_run,
-                               replace_lower=args.replace_lower)
+            run_import_replace(db, files, dry_run=args.dry_run,
+                               replace_lower=args.replace_lower,
+                               delete_source=args.delete_source)
 
         if not args.dry_run and not args.no_report:
             path = export_report(db)

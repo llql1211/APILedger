@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ## [未发布]
 
+### Added
+- 命令行支持直接传入账单文件 / 目录路径（可多个），省略时仍扫描 `data/input/`
+- 新增 `--delete-source`：指定路径的账单导入成功后删除原位置文件；默认保留
+
+### Changed
+- 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走
+
 ## [0.1.1] - 2026-12-12
 
 ### Added

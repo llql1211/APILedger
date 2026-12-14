@@ -13,6 +13,8 @@ from importer import (
     _is_xlsx_file,
     _merge_by_key,
     _post_process,
+    archive_file,
+    collect_input_files,
     commit_import,
     normalize_input_file,
     normalize_input_files,
@@ -62,6 +64,66 @@ class TestFileReading:
         names = [os.path.basename(f) for f in files]
         assert "c.txt" not in names and "~$lock.xlsx" not in names
         assert set(names) == {"a.csv", "b.csv", "d.zip"}
+
+
+class TestCollectInputFiles:
+    def test_default_scans_input_dir(self, import_env):
+        input_dir, _ = import_env
+        for name in ("a.csv", "b.zip"):
+            open(os.path.join(input_dir, name), "w").close()
+        names = [os.path.basename(f) for f in collect_input_files()]
+        assert set(names) == {"a.csv", "b.zip"}
+
+    def test_explicit_file_and_directory(self, tmp_path):
+        folder = tmp_path / "downloads"
+        folder.mkdir()
+        a = folder / "a.csv"
+        a.write_text("x\n", encoding="utf-8")
+        b = folder / "b.xlsx"
+        b.write_bytes(b"PK\x03\x04")
+        skip = folder / "note.txt"
+        skip.write_text("x", encoding="utf-8")
+
+        files = collect_input_files([str(a), str(folder), str(a)])
+        assert {os.path.basename(f) for f in files} == {"a.csv", "b.xlsx"}
+        assert len(files) == 2
+
+    def test_missing_path_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match="路径不存在"):
+            collect_input_files([str(tmp_path / "nope.csv")])
+
+    def test_unsupported_file_raises(self, tmp_path):
+        p = tmp_path / "note.txt"
+        p.write_text("x", encoding="utf-8")
+        with pytest.raises(ValueError, match="不支持的文件类型"):
+            collect_input_files([str(p)])
+
+    def test_duplicate_paths_kept_once(self, tmp_path):
+        p = tmp_path / "a.csv"
+        p.write_text("x\n", encoding="utf-8")
+        assert len(collect_input_files([str(p), str(p)])) == 1
+
+
+class TestArchiveKeepSource:
+    def test_external_file_keep_source_copies(self, import_env, tmp_path):
+        _, archive_dir = import_env
+        src = tmp_path / "external.csv"
+        src.write_text("x\n", encoding="utf-8")
+
+        name = archive_file(str(src), keep_source=True)
+        assert name == "external.csv"
+        assert src.exists()
+        assert os.path.exists(os.path.join(archive_dir, name))
+
+    def test_input_file_is_always_moved(self, import_env):
+        input_dir, archive_dir = import_env
+        src = os.path.join(input_dir, "a.csv")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("x\n")
+
+        archive_file(src, keep_source=True)
+        assert not os.path.exists(src)
+        assert os.path.exists(os.path.join(archive_dir, "a.csv"))
 
 
 # ── 解析 ──────────────────────────────────────────────

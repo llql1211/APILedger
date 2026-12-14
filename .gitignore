@@ -19,3 +19,6 @@ data/
 
 # runtime cache (echarts.min.js 等第三方下载缓存)
 .cache/
+
+# 临时脚本 (用完即删, 不入库)
+tmp/

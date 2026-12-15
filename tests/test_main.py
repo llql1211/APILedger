@@ -118,6 +118,37 @@ class TestMainImport:
         assert not os.path.exists(os.path.join(str(out_dir), "report.html"))
 
 
+class TestReportOnly:
+    def test_report_only_skips_import(self, main_env, capsys, monkeypatch):
+        (input_dir, archive_dir), factory, out_dir = main_env
+        import main
+
+        db = main.Database()
+        db.connect()
+        db.upsert_batch([{
+            "bill_start": "2026-08-01", "platform": "Paratera", "project": "vscode",
+            "model": "GLM-5", "type": "输入", "tokens": 1000,
+            "cost": 0.5, "source_file": "seed.csv",
+        }])
+        db.close()
+
+        # input/ 里放一个新账单: --report-only 不应该导入/归档它
+        path = factory(
+            os.path.join(input_dir, "paratera_2026-08-01_2026-09-01.csv"),
+            [make_paratera_row()],
+        )
+        opened = run_main(monkeypatch, "--no-open", "--report-only")
+        out = capsys.readouterr().out
+        assert os.path.exists(path)
+        assert not os.path.exists(os.path.join(archive_dir, os.path.basename(path)))
+        assert "发现" not in out
+        assert "报告已生成" in out
+        assert opened == []
+        html = open(os.path.join(str(out_dir), "report.html"), encoding="utf-8").read()
+        assert "GLM-5" in html
+        assert "Paratera" in html
+
+
 class TestExternalPath:
     """命令行指定 input/ 之外的路径: 默认复制归档保留原文件, --delete-source 删除"""
 

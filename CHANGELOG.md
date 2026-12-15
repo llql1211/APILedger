@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ### Added
 - 命令行支持直接传入账单文件 / 目录路径（可多个），省略时仍扫描 `data/input/`
 - 新增 `--delete-source`：指定路径的账单导入成功后删除原位置文件；默认保留
+- 新增 `pixi run report`（`--report-only`）：仅根据现有数据库重新生成报告，不导入账单、不重建数据库
 
 ### Changed
 - 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走

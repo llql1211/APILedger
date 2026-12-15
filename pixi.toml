@@ -8,6 +8,8 @@ version = "0.1.1"
 [tasks]
 # 日常入口: 导入 data/input 下新账单 (同平台日期重叠的旧账单被替换) 并生成报告
 start = "python src/main.py"
+# 仅重建展示层: 按现有数据库重新生成报告, 不导入账单、不重建数据库
+report = "python src/main.py --report-only"
 # 归档文件移回 input 并删除旧库, 然后重建 (替代 rebuild_db.bat)
 rebuild = "python -c \"import pathlib,shutil,sys;a=pathlib.Path('data/archive');i=pathlib.Path('data/input');a.is_dir() or sys.exit('[ERROR] Archive directory not found: data/archive');i.mkdir(parents=True,exist_ok=True);moved=[shutil.move(str(p),str(i)) for p in sorted(a.glob('*'))];pathlib.Path('data/api_ledger.db').unlink(missing_ok=True);print(f'[rebuild] Moved {len(moved)} file(s) from data/archive to data/input; deleted old database')\" && python src/main.py"
 # 校验报告的图表 JS (数据口径 / tooltip / 空态); 需先生成 output/report.html

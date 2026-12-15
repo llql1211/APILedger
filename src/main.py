@@ -19,6 +19,7 @@ APILedger - API 账单管理工具 (命令行入口)
     --dry-run      仅检测, 不写入不归档
     --replace-lower  部分重叠时也以新账单为准 (用于明确的向下修正)
     --no-report    只导入, 不生成报告
+    --report-only  只根据现有数据库重新生成报告 (不导入账单、不重建数据库)
     --no-open      生成报告但不弹出浏览器
 """
 
@@ -344,16 +345,24 @@ def main():
     parser.add_argument("--replace-lower", action="store_true",
                         help="部分重叠时也以新账单为准 (用于明确的向下修正)")
     parser.add_argument("--no-report", action="store_true", help="只导入, 不生成报告")
+    parser.add_argument("--report-only", action="store_true",
+                        help="只根据现有数据库重新生成报告 (不导入账单、不重建数据库)")
     parser.add_argument("--no-open", action="store_true", help="生成报告但不弹出浏览器")
     args = parser.parse_args()
 
     if args.force and args.yes:
         parser.error("--force 与 --yes 不能同时使用")
+    if args.report_only and args.no_report:
+        parser.error("--report-only 与 --no-report 不能同时使用")
+    if args.report_only and args.paths:
+        parser.error("--report-only 不接受账单路径")
 
-    try:
-        files = collect_input_files(args.paths)
-    except (FileNotFoundError, ValueError) as e:
-        parser.error(str(e))
+    files = []
+    if not args.report_only:
+        try:
+            files = collect_input_files(args.paths)
+        except (FileNotFoundError, ValueError) as e:
+            parser.error(str(e))
 
     if args.delete_source and not args.paths:
         print("提示: 未指定路径, data/input/ 中的文件归档后本就会移走,"
@@ -362,6 +371,13 @@ def main():
     db = Database()
     db.connect()
     try:
+        if args.report_only:
+            path = export_report(db)
+            print(f"\n报告已生成: {path}")
+            if not args.no_open:
+                open_in_browser(path)
+            return
+
         if args.legacy:
             if args.force:
                 mode = "force"

@@ -9,7 +9,7 @@
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
  *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"按次调用"曲线
  *         5. 每日用量: 按日堆叠柱, 模型固定按总 Token 排名 (与构成对比一致, 多的在下),
- *            切费用不重排, 两种指标的堆叠合计均与明细一致
+ *            切费用不重排, 两种指标的堆叠合计均与明细一致; 图例悬停灰显联动不被 hoverLayer 优化关闭
  *         6. 均价曲线每个点都等于当日该模型 费用/用量 折算均价, 且不含按次计费行
  *         7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
  *         8. 各图表 tooltip 文案不含 undefined / NaN
@@ -213,6 +213,11 @@ if (!ROWS.length) {
        && usageOpt.series.every(s => s.type === 'bar' && s.stack === 'usage'),
        '每日模型用量为堆叠柱形图',
        [usageOpt.series.map(s => s.type + '/' + s.stack).join(', ')]);
+    ok(usageOpt.hoverLayerThreshold === Infinity
+       && usageOpt.series.every(s => s.emphasis && s.emphasis.focus === 'series'),
+       '图例悬停时其他模型柱条始终灰显 (关闭 hoverLayer 优化)',
+       [`hoverLayerThreshold: ${usageOpt.hoverLayerThreshold}`,
+        `focus: ${usageOpt.series.map(s => s.emphasis && s.emphasis.focus).join(', ')}`]);
     ok(String(usageOpt.yAxis && usageOpt.yAxis.name).includes('Tokens'),
        '每日模型用量默认选中 Token', [`实际: ${usageOpt.yAxis && usageOpt.yAxis.name}`]);
     const totals = usageOpt.series.map(s => sum(s.data));

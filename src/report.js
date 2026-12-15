@@ -689,6 +689,10 @@ function renderUsageTrend() {
       },
     },
     legend: { bottom: 0, type: 'plain', itemGap: 10, textStyle: { fontSize: 11 } },
+    // ECharts 默认在图形元素超过 hoverLayerThreshold (3000) 时启用 hoverLayer 优化,
+    // 并跳过图例悬停联动 → 元素数随 日期×模型 变化, 导致悬停模型名时其他柱有时不灰显。
+    // 关闭该优化, 让 emphasis.focus='series' 的图例悬停灰显始终生效。
+    hoverLayerThreshold: Infinity,
     // top 留出纵轴名称 (Tokens(K/M) / 费用(¥)) 的位置, 否则会被卡片标题压住;
     // bottom 先给 45° 日期标签留够高度, 再加图例行高, 避免两者重叠
     grid: { left: 70, right: 24, top: 46, bottom: 96 + legendRows * 22 },

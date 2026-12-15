@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走
 - DeepSeek `deepseek-flash` 自 2026-12-14 起映射为 `DeepSeek-V4.1-Flash-1214`，12-13 及以前仍为 `DeepSeek-V4.1-Flash-1017`
 
+### Fixed
+- 修复「每日模型用量变化趋势」图例悬停时其他模型柱条有时不灰显的问题，图例悬停联动现在始终生效
+
 ## [0.1.1] - 2026-12-12
 
 ### Added

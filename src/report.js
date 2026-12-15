@@ -334,6 +334,7 @@ function disposeChart(id) {
 function showEmpty(el, msg) {
   disposeChart(el.id);
   el.dataset.hadContent = 1;
+  el.style.height = '';   // 恢复 .chart 默认高度, 避免沿用上一次动态高度
   el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--empty);font-size:13px;">' + msg + '</div>';
 }
 
@@ -347,6 +348,18 @@ function getChart(id, el) {
   }
   if (!charts[id]) charts[id] = echarts.init(el, 'apiLedger' + (themeName === 'dark' ? 'Dark' : 'Light'));
   return charts[id];
+}
+
+// 横向条形图的类目行数随筛选变化: 以 .chart 默认高度为下限, 按行数向下拉伸。
+// 两个类目图 (模型对比 / 构成对比) 的 grid 上下留白都是 60px (top 20 + bottom 40)。
+const CHART_MIN_HEIGHT = 320;
+// 模型对比图每个类目有两根条 (Tokens / 费用), 行距取大一些, 两张类目图保持同高
+const CHART_ROW_HEIGHT = 36;
+const CHART_GRID_VPAD = 60;
+function fitChartHeight(el, chartId, rowCount) {
+  const h = Math.max(CHART_MIN_HEIGHT, rowCount * CHART_ROW_HEIGHT + CHART_GRID_VPAD);
+  el.style.height = h + 'px';
+  if (charts[chartId]) charts[chartId].resize();
 }
 
 // ═══════════════════════════════════════════
@@ -490,8 +503,6 @@ function renderModelBar() {
   // 按次计费项不参与模型构成对比
   const tokenRows = filtered.filter(r => !isCallRow(r));
   if (!tokenRows.length) { showEmpty(el, '当前筛选无 Tokens 数据'); return; }
-  const chart = getChart('model', el);
-  if (!chart) return;
   // 每模型聚合 tokens + cost, 按 Token 总量降序
   const map = new Map();
   for (const r of tokenRows) {
@@ -508,6 +519,9 @@ function renderModelBar() {
   const totalCost = groups.reduce((s, g) => s + g.cost, 0);
   // 类目轴 index 0 在最下方 → 反转使 Token 最多的模型在最上
   const rows = [...groups].reverse();
+  fitChartHeight(el, 'model', rows.length);
+  const chart = getChart('model', el);
+  if (!chart) return;
   chart.setOption({
     legend: { bottom: 0 },
     tooltip: {
@@ -560,6 +574,7 @@ function renderStack() {
   const metric = chartMetric.stack;
   const groups = typeStackGroups();
   if (!groups.length) { showEmpty(el, '当前筛选无数据'); return; }
+  fitChartHeight(el, 'stack', groups.length);
   const chart = getChart('stack', el);
   if (!chart) return;
 

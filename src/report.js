@@ -89,6 +89,7 @@ let pageSize = 30;            // 明细表每页条数 (Infinity = 全部)
 const charts = {};
 const chartMetric = { stack: 'tokens', usage: 'tokens' };  // 可切换指标: 构成堆叠 / 每日用量
 let trendGran = '日';
+let priceAxisScale = 'value';  // 均价图纵轴刻度: value 线性 (默认, 读数更准) / log 对数 (看相对变化)
 
 // 类型归并: 预设价格推断可能产生 "输入(缓存命中)" 等类型名, 统一归入三桶
 // 数组顺序即堆叠顺序 (自下而上): 缓存输入 → 输入 → 输出; 匹配规则显式互斥, 与顺序无关
@@ -808,7 +809,10 @@ function renderAvgPrice() {
     legend: { bottom: 0, type: 'plain', itemGap: 10, textStyle: { fontSize: 11 } },
     grid: { left: 70, right: 30, top: 46, bottom: 52 + legendRows * 22 },
     xAxis: { type: 'category', data: dateList, axisLabel: { rotate: 45, fontSize: 10 } },
-    yAxis: { type: 'value', name: '均价(¥/M)',
+    // 纵轴刻度可在「线性 / 对数」间切换 (图上方 tab): 线性读数更准 (默认);
+    // 对数对相对变化更敏感, 适合价格跨多个数量级时。
+    // 注意对数轴不接受 0 → 数据保留 6 位小数, 避免极小均价被 toFixed(3) 抹成 0 而丢点。
+    yAxis: { type: priceAxisScale, name: '均价(¥/M)',
              // 刻度去掉多余小数 (10 → "10", 0.5 → "0.5")
              axisLabel: { fontSize: 10,
                formatter: v => Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 3 }) } },
@@ -818,7 +822,7 @@ function renderAvgPrice() {
       itemStyle: { color: P.series[i % P.series.length] },
       data: dateList.map(d => {
         const g = l.byDate.get(d);
-        return g && g.den ? +(g.num / g.den).toFixed(3) : null;
+        return g && g.den ? +(g.num / g.den).toFixed(6) : null;
       }),
     })),
   }, true);
@@ -979,6 +983,16 @@ document.querySelectorAll('#tabs-gran button').forEach(btn => {
       chartMetric[key] = btn.dataset.m;
       render();
     });
+  });
+});
+
+// 均价图纵轴刻度切换 (线性 / 对数)
+document.querySelectorAll('#tabs-price button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#tabs-price button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    priceAxisScale = btn.dataset.s;
+    renderAvgPrice();
   });
 });
 

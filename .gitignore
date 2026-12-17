@@ -15,7 +15,9 @@ __pycache__/
 .claude/
 
 # user data & generated artifacts (report.html 等)
-data/
+# data/project_map.json 是个人配置, 不入库; 仅示例模板入库
+data/*
+!data/project_map.example.json
 
 # runtime cache (echarts.min.js 等第三方下载缓存)
 .cache/

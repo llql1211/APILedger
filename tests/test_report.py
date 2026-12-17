@@ -12,6 +12,16 @@ from report import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolated_project_map(tmp_path, monkeypatch):
+    """默认隔离真实 data/project_map.json, 避免本机自定义映射影响断言"""
+    import report as report_module
+    monkeypatch.setattr(
+        report_module, "PROJECT_MAP_PATH",
+        str(tmp_path / "missing_project_map.json"),
+    )
+
+
 @pytest.fixture
 def seeded_db(tmp_path):
     db = Database(str(tmp_path / "report.db"))
@@ -210,6 +220,63 @@ class TestBuildHtml:
             assert palettes[name]["note"] == theme["muted"]
             assert palettes[name]["border"] == theme["border"]
         assert json.dumps(palettes, ensure_ascii=False) in html
+
+
+class TestProjectMap:
+    """自定义项目映射: data/project_map.json (原始项目名 -> 报告展示名)"""
+
+    def test_project_map_applied_to_records(self, seeded_db, tmp_path, monkeypatch):
+        import report as report_module
+
+        map_path = tmp_path / "project_map.json"
+        map_path.write_text(
+            json.dumps({"vscode": "dev", "prod": "dev"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(report_module, "PROJECT_MAP_PATH", str(map_path))
+
+        data = json.loads(_extract_data(build_html(seeded_db)))
+        assert {r["project"] for r in data["records"]} == {"dev"}
+        # 原始项目名不丢失在明细中: 两个项目合并为同一条映射后的展示名
+        assert len(data["records"]) == 2
+
+    def test_project_map_missing_file_is_noop(self, seeded_db):
+        data = json.loads(_extract_data(build_html(seeded_db)))
+        assert {r["project"] for r in data["records"]} == {"vscode", "prod"}
+
+    def test_project_map_invalid_file_is_noop(self, seeded_db, tmp_path, monkeypatch):
+        import report as report_module
+
+        map_path = tmp_path / "project_map.json"
+        map_path.write_text("not json", encoding="utf-8")
+        monkeypatch.setattr(report_module, "PROJECT_MAP_PATH", str(map_path))
+        data = json.loads(_extract_data(build_html(seeded_db)))
+        assert {r["project"] for r in data["records"]} == {"vscode", "prod"}
+
+    def test_project_map_ignores_invalid_entries(self, tmp_path):
+        from report import _load_project_map
+
+        map_path = tmp_path / "project_map.json"
+        map_path.write_text(
+            json.dumps({
+                " a ": " b ", "bad": 1, "": "x", "empty": " ",
+                "_comment": "说明", "_example": {"raw": "展示"},
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        assert _load_project_map(str(map_path)) == {"a": "b"}
+
+    def test_example_project_map_is_valid_and_comment_only(self):
+        from paths import PROJECT_ROOT
+        from report import _load_project_map
+
+        example_path = os.path.join(
+            PROJECT_ROOT, "data", "project_map.example.json"
+        )
+        assert os.path.isfile(example_path)
+        with open(example_path, encoding="utf-8") as f:
+            json.load(f)
+        assert _load_project_map(example_path) == {}
 
 
 class TestExportReport:

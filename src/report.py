@@ -19,7 +19,9 @@ from typing import Any, Dict
 
 from db import Database
 from models import UNIT_CALL, normalize_unit
-from paths import CACHE_DIR, DATA_DIR, ECHARTS_PATH, REPORT_JS_PATH, TEMPLATE_PATH
+from paths import (
+    CACHE_DIR, DATA_DIR, ECHARTS_PATH, PROJECT_MAP_PATH, REPORT_JS_PATH, TEMPLATE_PATH,
+)
 
 # 报告属于用户数据, 与 input/archive/数据库同放 data/, 固定文件名, 重新生成即覆盖
 REPORT_FILENAME = "report.html"
@@ -118,6 +120,42 @@ def _chart_palettes() -> Dict[str, Dict[str, Any]]:
 
 
 # ═══════════════════════════════════════════════════
+# 自定义项目映射 (data/project_map.json)
+# ═══════════════════════════════════════════════════
+
+def _load_project_map(path: str = "") -> Dict[str, str]:
+    """
+    读取用户自定义项目映射: 原始项目名 -> 报告展示名。
+
+    文件不存在返回空映射; 文件格式错误或含非法条目时打印提示并忽略,
+    不影响报告生成。映射只作用于报告展示层, 不修改数据库中的原始项目名。
+    """
+    path = path or PROJECT_MAP_PATH
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception as e:
+        print(f"  [报告] 项目映射读取失败, 已忽略: {e}", flush=True)
+        return {}
+    if not isinstance(raw, dict):
+        print("  [报告] 项目映射格式应为 JSON 对象 {原始项目: 展示项目}, 已忽略", flush=True)
+        return {}
+
+    mapping: Dict[str, str] = {}
+    for key, value in raw.items():
+        # 以下划线开头的键视为注释/示例 (JSON 不支持注释), 不参与映射
+        if isinstance(key, str) and key.strip().startswith("_"):
+            continue
+        if isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip():
+            mapping[key.strip()] = value.strip()
+        else:
+            print(f"  [报告] 忽略无效项目映射项: {key!r} -> {value!r}", flush=True)
+    return mapping
+
+
+# ═══════════════════════════════════════════════════
 # 数据提取
 # ═══════════════════════════════════════════════════
 
@@ -130,6 +168,7 @@ def _build_report_data(db: Database) -> Dict[str, Any]:
     单价不入库, 由前端按 金额/用量 实时折算。
     """
     records = db.get_all(order_by="date DESC")
+    project_map = _load_project_map()
 
     summary = {
         "record_count": len(records),
@@ -152,11 +191,16 @@ def _build_report_data(db: Database) -> Dict[str, Any]:
         summary["date_min"] = summary["date_max"] = ""
 
     raw_records = []
+    mapped_count = 0
     for r in records:
+        raw_project = r.get("project", "")
+        project = project_map.get(raw_project, raw_project)
+        if project != raw_project:
+            mapped_count += 1
         raw_records.append({
             "bill_start": r.get("date", "") or r.get("bill_start", ""),
             "platform": r.get("platform", ""),
-            "project": r.get("project", ""),
+            "project": project,
             "model": r.get("model", ""),
             "type": r.get("type", ""),
             "tokens": int(r.get("tokens", 0) or 0),
@@ -164,6 +208,12 @@ def _build_report_data(db: Database) -> Dict[str, Any]:
             "unit": normalize_unit(r.get("unit")),
             "source_file": r.get("source_file", ""),
         })
+
+    if project_map:
+        print(
+            f"  [报告] 已应用项目映射: {len(project_map)} 条规则, 影响 {mapped_count} 条记录",
+            flush=True,
+        )
 
     return {"summary": summary, "records": raw_records}
 

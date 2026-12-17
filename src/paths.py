@@ -25,6 +25,8 @@ ARCHIVE_DIR = os.path.join(DATA_DIR, "archive")
 OLD_DIR = os.path.join(DATA_DIR, "old")
 RAW_DIR = os.path.join(DATA_DIR, "raw")
 DB_PATH = os.path.join(DATA_DIR, "api_ledger.db")
+# 自定义项目映射 (用户配置, 原始项目名 -> 报告展示名); 文件不存在时报告不映射
+PROJECT_MAP_PATH = os.path.join(DATA_DIR, "project_map.json")
 
 PRESETS_DIR = os.path.join(PROJECT_ROOT, "presets")
 

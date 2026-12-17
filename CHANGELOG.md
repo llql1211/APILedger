@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 新增 `--delete-source`：指定路径的账单导入成功后删除原位置文件；默认保留
 - 新增 `pixi run report`（`--report-only`）：仅根据现有数据库重新生成报告，不导入账单、不重建数据库
 - 「模型均价变化趋势」图纵轴支持线性 / 对数刻度切换（默认线性）
+- 支持在 `data/project_map.json` 中自定义项目映射（原始项目名 → 报告展示名），生成报告时合并展示，不改动数据库
+- 新增入库示例模板 `data/project_map.example.json`，个人映射文件 `data/project_map.json` 不入库
 
 ### Changed
 - 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走

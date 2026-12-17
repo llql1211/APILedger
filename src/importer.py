@@ -17,7 +17,7 @@ from db import (
     parse_file_date_range,
     range_covers,
 )
-from paths import INPUT_DIR, ARCHIVE_DIR, RAW_DIR
+from paths import INPUT_DIR, ARCHIVE_DIR, OLD_DIR, RAW_DIR
 from presets import (
     load_all_presets,
     detect_preset,
@@ -580,10 +580,37 @@ def _post_process(records: List[Dict[str, Any]]):
         print(f"     过滤: {filtered} 条（无 tokens 且无费用）", flush=True)
 
 
+def retire_archive_file(filename: str) -> Optional[str]:
+    """
+    把 archive/ 下不再被引用的旧账单移到 old/ 留档。
+
+    目标同名旧文件已存在时追加序号 (name.1.ext, name.2.ext ...),
+    避免覆盖更早的历史版本。返回移出后的路径; archive/ 中没有该文件时返回 None。
+    """
+    src = os.path.join(ARCHIVE_DIR, os.path.basename(filename))
+    if not os.path.isfile(src):
+        return None
+    os.makedirs(OLD_DIR, exist_ok=True)
+    base = os.path.basename(src)
+    dest = os.path.join(OLD_DIR, base)
+    if os.path.exists(dest):
+        stem, ext = os.path.splitext(base)
+        seq = 1
+        while True:
+            candidate = os.path.join(OLD_DIR, f"{stem}.{seq}{ext}")
+            if not os.path.exists(candidate):
+                dest = candidate
+                break
+            seq += 1
+    shutil.move(src, dest)
+    print(f"  [移出旧账单] {base} -> {os.path.basename(dest)}", flush=True)
+    return dest
+
+
 def archive_file(filepath: str, keep_source: bool = False) -> str:
     """
     将文件归档到 archive/ 目录。
-    保持原文件名不变，若目标已存在则覆盖。
+    保持原文件名不变；若 archive/ 中已有同名文件，先把旧文件移入 old/ 留档。
 
     keep_source=False 时移走文件; keep_source=True 且文件在 input/ 之外时
     复制一份、原文件保留 (命令行指定路径的默认行为)。
@@ -592,6 +619,8 @@ def archive_file(filepath: str, keep_source: bool = False) -> str:
     os.makedirs(ARCHIVE_DIR, exist_ok=True)
     dest_name = os.path.basename(filepath)
     dest = os.path.join(ARCHIVE_DIR, dest_name)
+    if os.path.abspath(filepath) != os.path.abspath(dest) and os.path.exists(dest):
+        retire_archive_file(dest_name)
     if keep_source and not is_in_input_dir(filepath):
         shutil.copy2(filepath, dest)
     else:
@@ -717,6 +746,12 @@ def process_single_file_replace(
         partial_merge_files=merged,
         prefer_new=replace_lower,
     )
+    # 不再被任何贡献明细引用的旧账单 (整份替换, 或部分合并后旧贡献已全部让位)
+    # 从 archive/ 移入 old/ 留档; 仍承载数据的旧账单继续留在 archive/
+    active_sources = set(db.list_source_files())
+    for old_name in dict.fromkeys(replaced + merged):
+        if old_name not in active_sources:
+            retire_archive_file(old_name)
     _print_kept(result["kept_rows"])
     archive_file(filepath, keep_source=keep_source)
 

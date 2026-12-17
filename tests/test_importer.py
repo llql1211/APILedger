@@ -125,6 +125,21 @@ class TestArchiveKeepSource:
         assert not os.path.exists(src)
         assert os.path.exists(os.path.join(archive_dir, "a.csv"))
 
+    def test_same_name_archive_moves_previous_to_old(
+        self, import_env, old_dir
+    ):
+        input_dir, archive_dir = import_env
+        src = os.path.join(input_dir, "a.csv")
+        for content in ("v1\n", "v2\n"):
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(content)
+            archive_file(src)
+
+        with open(os.path.join(archive_dir, "a.csv"), encoding="utf-8") as f:
+            assert f.read() == "v2\n"
+        with open(os.path.join(old_dir, "a.csv"), encoding="utf-8") as f:
+            assert f.read() == "v1\n"
+
 
 # ── 解析 ──────────────────────────────────────────────
 
@@ -505,6 +520,98 @@ class TestReplaceImport:
         assert res["deleted"] == 0 and res["written"] == 0 and res["kept"] == 0
         assert db.query()[0][0]["tokens"] == 1000   # 未写入
         assert os.path.exists(new)                  # 未归档
+
+    def test_full_cover_moves_old_archive_to_old(
+        self, db, import_env, old_dir, paratera_xlsx_factory
+    ):
+        """新账单完整替换旧账单后, 旧归档文件自动移入 data/old/"""
+        input_dir, archive_dir = import_env
+        old_name = "paratera_2026-12-01_2026-12-15.csv"
+        old = paratera_xlsx_factory(
+            old_name,
+            [make_paratera_row(model="GLM-5", desc="输入:1,000tokens", cost=0.5)],
+        )
+        process_single_file_replace(db, old)
+        assert os.path.exists(os.path.join(archive_dir, old_name))
+
+        new_name = "paratera_2026-12-01_2026-12-16.csv"
+        new = paratera_xlsx_factory(
+            new_name,
+            [make_paratera_row(model="GLM-5", desc="输入:2,000tokens", cost=1.0)],
+        )
+        res = process_single_file_replace(db, new)
+        assert res["replaced"] == [old_name]
+        assert not os.path.exists(os.path.join(archive_dir, old_name))
+        assert os.path.exists(os.path.join(old_dir, old_name))
+        assert os.path.exists(os.path.join(archive_dir, new_name))
+
+    def test_same_name_reimport_moves_previous_archive_to_old(
+        self, db, import_env, old_dir, paratera_xlsx_factory
+    ):
+        """同日期区段账单更新: 旧归档内容移入 old/, 新内容进入 archive/"""
+        _, archive_dir = import_env
+        name = "paratera_2026-12-01_2026-12-15.csv"
+        for tokens in (1000, 2000):
+            p = paratera_xlsx_factory(
+                name,
+                [make_paratera_row(model="GLM-5", desc=f"输入:{tokens}tokens", cost=0.5)],
+            )
+            process_single_file_replace(db, p)
+
+        archived = parse_records_from_file(os.path.join(archive_dir, name))
+        retired = parse_records_from_file(os.path.join(old_dir, name))
+        assert archived[0]["tokens"] == 2000
+        assert retired[0]["tokens"] == 1000
+
+    def test_old_dir_name_collision_appends_sequence(
+        self, db, import_env, old_dir, paratera_xlsx_factory
+    ):
+        """old/ 中同名旧文件已存在时追加序号, 不覆盖更早版本"""
+        _, archive_dir = import_env
+        name = "paratera_2026-12-01_2026-12-15.csv"
+        for tokens in (1000, 2000, 3000):
+            p = paratera_xlsx_factory(
+                name,
+                [make_paratera_row(model="GLM-5", desc=f"输入:{tokens}tokens", cost=0.5)],
+            )
+            process_single_file_replace(db, p)
+
+        stem, ext = os.path.splitext(name)
+        tokens_by_path = {
+            os.path.join(archive_dir, name): 3000,
+            os.path.join(old_dir, name): 1000,
+            os.path.join(old_dir, f"{stem}.1{ext}"): 2000,
+        }
+        for path, expected in tokens_by_path.items():
+            records = parse_records_from_file(path)
+            assert records[0]["tokens"] == expected
+
+    def test_partial_merge_keeps_old_archive(
+        self, db, import_env, old_dir, paratera_xlsx_factory
+    ):
+        """部分重叠后旧账单仍承载区段外数据时, 旧归档保留在 archive/"""
+        _, archive_dir = import_env
+        old_name = "paratera_2026-10-01_2026-10-31.csv"
+        old = paratera_xlsx_factory(
+            old_name,
+            [
+                make_paratera_row(model="GLM-5", desc="输入:1,000tokens",
+                                  bill_start="2026-10-01 00:00:00", cost=0.5),
+                make_paratera_row(model="GLM-5", desc="输入:2,000tokens",
+                                  bill_start="2026-10-31 00:00:00", cost=1.0),
+            ],
+        )
+        process_single_file_replace(db, old)
+
+        new = paratera_xlsx_factory(
+            "paratera_2026-10-15_2026-10-31.csv",
+            [make_paratera_row(model="GLM-5", desc="输入:9,999tokens",
+                               bill_start="2026-10-31 00:00:00", cost=9.9)],
+        )
+        res = process_single_file_replace(db, new)
+        assert res["merged"] == [old_name]
+        assert os.path.exists(os.path.join(archive_dir, old_name))
+        assert not os.path.exists(os.path.join(old_dir, old_name))
 
     def test_unknown_preset_rejected(self, db, import_env, tmp_path):
         p = str(tmp_path / "unknown_bill_2026-08-01_2026-08-31.csv")

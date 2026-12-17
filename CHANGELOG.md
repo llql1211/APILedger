@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ### Changed
 - 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走
+- 账单文件更新时，不再被引用的旧归档账单自动移入 `data/old/` 留档（同名旧文件已存在时追加序号），`data/archive/` 只保留当前有效账单
 - DeepSeek `deepseek-flash` 自 2026-12-14 起映射为 `DeepSeek-V4.1-Flash-1214`，12-13 及以前仍为 `DeepSeek-V4.1-Flash-1017`
 - 「模型 Token / 费用对比」与「模型 Token / 费用构成对比」图表高度随模型行数向下拉伸，并加大每行间距，默认高度作为最小高度
 

@@ -45,12 +45,15 @@ def import_env(tmp_path, monkeypatch):
 
     input_dir = tmp_path / "input"
     archive_dir = tmp_path / "archive"
+    old_dir = tmp_path / "old"
     raw_dir = tmp_path / "raw"
     input_dir.mkdir()
     archive_dir.mkdir()
+    old_dir.mkdir()
     raw_dir.mkdir()
     monkeypatch.setattr(importer, "INPUT_DIR", str(input_dir))
     monkeypatch.setattr(importer, "ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setattr(importer, "OLD_DIR", str(old_dir))
     monkeypatch.setattr(importer, "RAW_DIR", str(raw_dir))
     return str(input_dir), str(archive_dir)
 
@@ -61,6 +64,14 @@ def raw_dir(import_env):
     import importer
 
     return importer.RAW_DIR
+
+
+@pytest.fixture
+def old_dir(import_env):
+    """被移出的旧归档账单目录 (data/old/ 的测试替身)"""
+    import importer
+
+    return importer.OLD_DIR
 
 
 # ── 文件构造 helpers ──────────────────────────────────

@@ -705,6 +705,15 @@ class Database:
         cur.execute(f"SELECT * FROM api_records ORDER BY {order_by}")
         return [dict(r) for r in cur.fetchall()]
 
+    def list_source_files(self) -> List[str]:
+        """列出当前仍被贡献明细引用的来源账单文件名 (去重排序)"""
+        cur = self.conn.cursor()
+        cur.execute(
+            """SELECT DISTINCT source_file FROM record_sources
+               WHERE source_file != '' ORDER BY source_file"""
+        )
+        return [r[0] for r in cur.fetchall()]
+
     # ═══════════════════════════════════════════════
     # 下拉选项 (去重)
     # ═══════════════════════════════════════════════

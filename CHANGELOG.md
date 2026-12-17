@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - DeepSeek `deepseek-flash` 自 2026-12-14 起映射为 `DeepSeek-V4.1-Flash-1214`，12-13 及以前仍为 `DeepSeek-V4.1-Flash-1017`
 - 「模型 Token / 费用对比」与「模型 Token / 费用构成对比」图表高度随模型行数向下拉伸，并加大每行间距，默认高度作为最小高度
 
+### Removed
+- 使用趋势图移除费用均值线
+
 ### Fixed
 - 修复「每日模型用量变化趋势」图例悬停时其他模型柱条有时不灰显的问题，图例悬停联动现在始终生效
 

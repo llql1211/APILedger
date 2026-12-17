@@ -153,6 +153,13 @@ class TestBuildHtml:
         assert '<button data-m="cost">费用</button>' in html
         assert html.index('id="chart-usage"') < html.index('id="chart-price"')
 
+    def test_trend_has_no_average_line(self):
+        """使用趋势图不再绘制费用均值线"""
+        with open(REPORT_JS_PATH, encoding="utf-8") as f:
+            js = f.read()
+        assert "markLine" not in js
+        assert "avgLine" not in js
+
     def test_stack_tooltip_shows_per_type_average(self, seeded_db):
         """构成对比 tooltip: 各类型行显示自身加权均价 (2 位小数), 不展示调价过程;
         底部整行均价移除, 条形右侧模型整体均价保留"""

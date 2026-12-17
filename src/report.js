@@ -21,14 +21,14 @@
 const PALETTE = {
   light: {
     canvas: '#ffffff', series: CHART_COLORS,
-    cost: '#1f538d', tokens: '#2fa572', avgLine: '#c0392b', call: '#8e44ad',
+    cost: '#1f538d', tokens: '#2fa572', call: '#8e44ad',
     bucket: { '缓存输入': '#16a085', '输入': '#1f538d', '输出': '#e8a838' },
     warn: '#e8a838', note: '#6b7280', tipMuted: '#d1d5db',
     label: 'inherit',          // 图内数值标注: 浅色沿用 ECharts 默认色, 观感不变
   },
   dark: {
     canvas: '#1b1f27', series: CHART_COLORS_DARK,
-    cost: '#7fb3e0', tokens: '#3fbf8a', avgLine: '#e5736a', call: '#b07fd8',
+    cost: '#7fb3e0', tokens: '#3fbf8a', call: '#b07fd8',
     bucket: { '缓存输入': '#2ec4a6', '输入': '#7fb3e0', '输出': '#f0b445' },
     warn: '#f0b445', note: '#9ca3af', tipMuted: '#9ca3af',
     label: '#e5e7eb',          // 暗色必须显式给浅色: 默认色是深灰, 压在深底上看不见
@@ -427,14 +427,10 @@ function renderTrend() {
   // 次数曲线不用 0 填满无调用时段: 否则折线会在单点前后拉出巨大尖峰
   const callVals = keys.map(k => callMap.has(k) ? callMap.get(k) : null);
   const hasCalls = callRows.length > 0;
-  const avg = costVals.length ? costVals.reduce((a, b) => a + b, 0) / costVals.length : 0;
-
   const series = [
     {
       name: '费用', type: 'bar', data: costVals, barMaxWidth: 28,
       itemStyle: { color: P.cost, borderRadius: [4, 4, 0, 0] },
-      markLine: avg ? { data: [{ yAxis: avg }], silent: true, symbol: 'none',
-        lineStyle: { type: 'dashed', color: P.avgLine }, label: { formatter: '均值' } } : undefined,
     },
     {
       name: 'Tokens', type: 'line', yAxisIndex: 1, data: tokenVals, smooth: true,

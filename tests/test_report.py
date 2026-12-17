@@ -146,6 +146,29 @@ class TestBuildHtml:
         assert 'chart-modelpie' not in html
         assert 'chart-platform' not in html
 
+    def test_project_chart_wired(self, seeded_db):
+        """项目 Token / 费用排序图: 容器与渲染流程齐全, 位于模型构成对比下方, 无排序切换按钮"""
+        html = build_html(seeded_db)
+        assert 'id="chart-project"' in html
+        assert 'id="tabs-project"' not in html
+        assert "function renderProjectBar" in html
+        assert html.count("renderProjectBar") >= 2      # 定义 + renderCharts
+        assert html.index('id="chart-stack"') < html.index('id="chart-project"')
+        assert html.index('id="chart-project"') < html.index('id="chart-usage"')
+        assert "function projectGroups" in html
+        assert "projectGroups, callToolGroups" in html
+
+    def test_call_chart_wired(self, seeded_db):
+        """按次调用工具 费用 / 次数排序图: 与项目图左右并排, 接入渲染流程, 无排序切换按钮"""
+        html = build_html(seeded_db)
+        assert 'id="chart-call"' in html
+        assert 'id="tabs-call"' not in html
+        assert "function renderCallBar" in html
+        assert html.count("renderCallBar") >= 2      # 定义 + renderCharts
+        assert html.index('id="chart-project"') < html.index('id="chart-call"')
+        assert html.index('id="chart-call"') < html.index('id="chart-usage"')
+        assert "function callToolGroups" in html
+
     def test_avg_price_chart_wired_and_formats(self, seeded_db):
         """每日均价曲线: 接入渲染流程 (含 resize 重算), 图例平铺非翻页, 纵轴刻度去多余小数"""
         html = build_html(seeded_db)

@@ -4,7 +4,8 @@
  * 由 report.py 在生成报告时注入 report_template.html 的 <script> 块 (替换模板里的
  * JS 占位符), 生成的 HTML 仍是单文件自包含。模板只管 HTML/CSS 与数据占位, 本文件管:
  *   - 主题切换与 ECharts 主题注册
- *   - 汇总卡片 / 趋势 / 模型对比 / 构成堆叠 / 每日用量 / 每日均价 图表
+ *   - 汇总卡片 / 趋势 / 模型对比 / 项目排序 / 按次调用工具排序 / 构成堆叠 /
+ *     每日用量 / 每日均价 图表
  *   - 筛选、明细表排序与翻页
  *
  * 依赖同一 script 块内先声明的 DATA / PALETTE 与 echarts (配色由 report.py 注入)。
@@ -274,6 +275,47 @@ function dailyUsageGroups(rowsArg) {
     .filter(g => g.tokenTotal > 0 || g.costTotal > 0)
     .sort((a, b) => b.tokenTotal - a.tokenTotal || b.costTotal - a.costTotal)
     .slice(0, 15);
+}
+
+// 按项目聚合: tokens 只统计 token 计量行, cost 含全部行 (按次调用也是项目支出)。
+// 返回 [{ name, tokens, cost }], 未排序; 由渲染函数按当前排序指标排序。
+function projectGroups(rowsArg) {
+  const map = new Map();
+  for (const r of (rowsArg || filtered)) {
+    const name = r.project || '(空)';
+    let g = map.get(name);
+    if (!g) {
+      g = { name, tokens: 0, cost: 0 };
+      map.set(name, g);
+    }
+    if (!isCallRow(r)) g.tokens += Number(r.tokens || 0);
+    g.cost += Number(r.cost || 0);
+  }
+  return [...map.values()].filter(g => g.tokens > 0 || g.cost > 0);
+}
+
+// 按按次调用工具 (type) 聚合: 次数 = tokens 列 (按次计费行存的是次数), 费用 = cost。
+// models 记录各工具模型明细, 供 tooltip 展示; 返回未排序的分组。
+function callToolGroups(rowsArg) {
+  const map = new Map();
+  for (const r of (rowsArg || filtered).filter(isCallRow)) {
+    const name = r.type || r.model || '(空)';
+    let g = map.get(name);
+    if (!g) {
+      g = { name, count: 0, cost: 0, models: new Map() };
+      map.set(name, g);
+    }
+    const n = Number(r.tokens || 0);
+    const cost = Number(r.cost || 0);
+    g.count += n;
+    g.cost += cost;
+    const model = r.model || '(空)';
+    const m = g.models.get(model) || { count: 0, cost: 0 };
+    m.count += n;
+    m.cost += cost;
+    g.models.set(model, m);
+  }
+  return [...map.values()].filter(g => g.count > 0 || g.cost > 0);
 }
 
 function periodKey(d, gran) {
@@ -554,6 +596,133 @@ function renderModelBar() {
   }, true);
 }
 
+// ── 项目 Token / 费用排序: 每项目两根横向条 (上 Token 下费用), 横轴为占总量百分比;
+// 项目固定按 Token 总量降序 (与模型对比图口径一致) ──
+function renderProjectBar() {
+  const el = document.getElementById('chart-project');
+  if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
+  const groups = projectGroups();
+  if (!groups.length) { showEmpty(el, '当前筛选无数据'); return; }
+  groups.sort((a, b) => (b.tokens - a.tokens) || (b.cost - a.cost));
+  const totalTokens = groups.reduce((s, g) => s + g.tokens, 0);
+  const totalCost = groups.reduce((s, g) => s + g.cost, 0);
+  // 类目轴 index 0 在最下方 → 反转使排序最前的项目在最上
+  const rows = [...groups].reverse();
+  fitChartHeight(el, 'project', rows.length);
+  const chart = getChart('project', el);
+  if (!chart) return;
+  chart.setOption({
+    legend: { bottom: 0 },
+    tooltip: {
+      trigger: 'item', axisPointer: { type: 'shadow' },
+      formatter: p => {
+        const g = rows[p.dataIndex];
+        if (!g) return '';
+        const tp = totalTokens ? (g.tokens / totalTokens * 100).toFixed(2) : '0.00';
+        const cp = totalCost ? (g.cost / totalCost * 100).toFixed(2) : '0.00';
+        return '<b>' + g.name + '</b><br>'
+             + 'Tokens: ' + fmtTokens(g.tokens) + ' (' + tp + '%)<br>'
+             + '费用: ' + fmtCost2(g.cost) + ' (' + cp + '%)';
+      },
+    },
+    grid: { left: 130, right: 110, top: 20, bottom: 40 },
+    xAxis: (() => {
+      const maxPct = rows.reduce((m, g) =>
+        Math.max(m, totalTokens ? g.tokens / totalTokens * 100 : 0,
+                     totalCost ? g.cost / totalCost * 100 : 0), 0);
+      const a = niceAxis(maxPct);
+      return { type: 'value', max: a.max, interval: a.interval,
+               axisLabel: { formatter: '{value}%', fontSize: 10 } };
+    })(),
+    yAxis: { type: 'category', data: rows.map(g => g.name), axisLabel: { fontSize: 10 } },
+    series: [
+      {
+        name: 'Tokens', type: 'bar',
+        data: rows.map(g => totalTokens ? g.tokens / totalTokens * 100 : 0),
+        itemStyle: { color: P.tokens, borderRadius: [0, 4, 4, 0] },
+        barMaxWidth: 12,
+        label: { show: true, position: 'right', color: P.label,
+                 formatter: p => fmtTokens(rows[p.dataIndex].tokens), fontSize: 10 },
+      },
+      {
+        name: '费用', type: 'bar',
+        data: rows.map(g => totalCost ? g.cost / totalCost * 100 : 0),
+        itemStyle: { color: P.cost, borderRadius: [0, 4, 4, 0] },
+        barMaxWidth: 12,
+        label: { show: true, position: 'right', color: P.label,
+                 formatter: p => fmtCost2(rows[p.dataIndex].cost), fontSize: 10 },
+      },
+    ],
+  }, true);
+}
+
+// ── 按次调用工具 费用 / 次数排序: 每工具两根横向条 (上费用下次数), 横轴为占总量百分比;
+// 工具按 type (网页搜索 / 网页抓取 / OCR识别 / 图片生成) 汇总, 固定按费用降序 ──
+function renderCallBar() {
+  const el = document.getElementById('chart-call');
+  if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
+  const groups = callToolGroups();
+  if (!groups.length) { showEmpty(el, '当前筛选无按次调用数据'); return; }
+  groups.sort((a, b) => (b.cost - a.cost) || (b.count - a.count));
+  const totalCount = groups.reduce((s, g) => s + g.count, 0);
+  const totalCost = groups.reduce((s, g) => s + g.cost, 0);
+  const rows = [...groups].reverse();
+  fitChartHeight(el, 'call', rows.length);
+  const chart = getChart('call', el);
+  if (!chart) return;
+  chart.setOption({
+    legend: { bottom: 0 },
+    tooltip: {
+      trigger: 'item', axisPointer: { type: 'shadow' },
+      formatter: p => {
+        const g = rows[p.dataIndex];
+        if (!g) return '';
+        const cp = totalCost ? (g.cost / totalCost * 100).toFixed(2) : '0.00';
+        const np = totalCount ? (g.count / totalCount * 100).toFixed(2) : '0.00';
+        let s = '<b>' + g.name + '</b><br>'
+              + '费用: ' + fmtCost(g.cost) + ' (' + cp + '%)<br>'
+              + '次数: ' + fmtNum(g.count) + ' 次 (' + np + '%)';
+        if (g.models.size > 1) {
+          const parts = [...g.models.entries()]
+            .sort((a, b) => b[1].count - a[1].count)
+            .map(([m, x]) => m + ' ' + fmtNum(x.count) + ' 次'
+              + (x.cost ? ' / ' + fmtCost(x.cost) : ''));
+          s += '<br><span style="color:' + P.tipMuted + '">' + parts.join(' · ') + '</span>';
+        }
+        return s;
+      },
+    },
+    grid: { left: 130, right: 120, top: 20, bottom: 40 },
+    xAxis: (() => {
+      const maxPct = rows.reduce((m, g) =>
+        Math.max(m, totalCost ? g.cost / totalCost * 100 : 0,
+                     totalCount ? g.count / totalCount * 100 : 0), 0);
+      const a = niceAxis(maxPct);
+      return { type: 'value', max: a.max, interval: a.interval,
+               axisLabel: { formatter: '{value}%', fontSize: 10 } };
+    })(),
+    yAxis: { type: 'category', data: rows.map(g => g.name), axisLabel: { fontSize: 10 } },
+    series: [
+      {
+        name: '费用', type: 'bar',
+        data: rows.map(g => totalCost ? g.cost / totalCost * 100 : 0),
+        itemStyle: { color: P.cost, borderRadius: [0, 4, 4, 0] },
+        barMaxWidth: 12,
+        label: { show: true, position: 'right', color: P.label,
+                 formatter: p => fmtCost(rows[p.dataIndex].cost), fontSize: 10 },
+      },
+      {
+        name: '次数', type: 'bar',
+        data: rows.map(g => totalCount ? g.count / totalCount * 100 : 0),
+        itemStyle: { color: P.call, borderRadius: [0, 4, 4, 0] },
+        barMaxWidth: 12,
+        label: { show: true, position: 'right', color: P.label,
+                 formatter: p => fmtNum(rows[p.dataIndex].count) + ' 次', fontSize: 10 },
+      },
+    ],
+  }, true);
+}
+
 // ── 模型构成对比: 平台×模型 100% 堆叠条形图 ──
 function renderStack() {
   const el = document.getElementById('chart-stack');
@@ -816,6 +985,8 @@ function renderAvgPrice() {
 function renderCharts() {
   renderTrend();
   renderModelBar();
+  renderProjectBar();
+  renderCallBar();
   renderStack();
   renderUsageTrend();
   renderAvgPrice();
@@ -1081,6 +1252,7 @@ if (typeof window !== 'undefined') {
   window.__reportTest = {
     bucketIndex, bucketType, isCallRow, effectiveUnitPrice,
     groupSum, aggregateByDate, periodKey, periodSum, typeStackGroups, dailyUsageGroups,
+    projectGroups, callToolGroups,
     niceAxis, fmtPrice, priceCell,
     fmtNum, fmtCost, fmtCost2, fmtTokens, fmtMetric, tokenUnit, tokenAxis,
   };

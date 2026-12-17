@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 「模型均价变化趋势」图纵轴支持线性 / 对数刻度切换（默认线性）
 - 支持在 `data/project_map.json` 中自定义项目映射（原始项目名 → 报告展示名），生成报告时合并展示，不改动数据库
 - 新增入库示例模板 `data/project_map.example.json`，个人映射文件 `data/project_map.json` 不入库
+- 新增「项目 Token / 费用排序」图，展示项目 Token 与费用两根横向条，按 Token 降序排列
+- 新增「按次调用工具 费用 / 次数排序」图，展示各调用工具费用与次数两根横向条，按费用降序排列
 
 ### Changed
 - 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走

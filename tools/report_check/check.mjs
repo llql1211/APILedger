@@ -4,8 +4,8 @@
  * 用途: 无需浏览器, 跑一遍 data/report.html 内嵌的图表脚本, 校验"数据口径 /
  *       tooltip 文案 / 空态"这类渲染出来看不出、只能靠肉眼的隐性问题。
  *       校验项全部是稳定不变量 (不写死布局数字):
- *         1. 五个图表容器都拿到了 ECharts option (脚本没崩、没改名)
- *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里五图同主题
+ *         1. 七个图表容器都拿到了 ECharts option (脚本没崩、没改名)
+ *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里各图同主题
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
  *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"按次调用"曲线
  *         5. 每日用量: 按日堆叠柱, 模型固定按总 Token 排名 (与构成对比一致, 多的在下),
@@ -13,8 +13,9 @@
  *         6. 均价曲线每个点都等于当日该模型 费用/用量 折算均价, 且不含按次计费行
  *         7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
  *         8. 各图表 tooltip 文案不含 undefined / NaN
- *         9. 空态 (无筛选结果 / 金额全为 0 / 只有按次计费行) 不抛异常, 且给出对应的空态提示
- *        10. window.__reportTest 暴露的纯函数可直接调用且口径正确
+ *         9. 项目排序图按 Token 降序、按次调用工具图按费用降序, 百分比口径正确
+ *        10. 空态 (无筛选结果 / 金额全为 0 / 只有按次计费行) 不抛异常, 且给出对应的空态提示
+ *        11. window.__reportTest 暴露的纯函数可直接调用且口径正确
  *            (报告脚本已外置到 src/report.js, 钩子让这些函数不必整段脚本跑)
  *
  * 用法: pixi run check-report
@@ -46,7 +47,10 @@ if (scriptStart < 0) {
 }
 const scriptBody = html.slice(scriptStart, html.lastIndexOf('</script>')).trim();
 
-const CHART_IDS = ['chart-trend', 'chart-model', 'chart-stack', 'chart-usage', 'chart-price'];
+const CHART_IDS = [
+  'chart-trend', 'chart-model', 'chart-stack', 'chart-usage', 'chart-price',
+  'chart-project', 'chart-call',
+];
 // 趋势图第三曲线名 (所有按次计费项合计; 分类明细在 tooltip), 与 src/report.js 保持一致
 const CALL_SERIES = '按次调用';
 
@@ -119,10 +123,48 @@ console.log('\n── 渲染与数据口径 ──');
 const env = makeEnv();
 const { ROWS, PALETTE } = runReport(env, 'filtered = ROWS; renderCharts(); return { ROWS, PALETTE };');
 
+const callRowsAll = ROWS.filter(r => r.unit === 'call');
+const hasCallChart = callRowsAll.some(r => Number(r.tokens || 0) > 0 || Number(r.cost || 0) > 0);
+const hasProjectChart = ROWS.some(r =>
+  Number(r.cost || 0) > 0 || (r.unit !== 'call' && Number(r.tokens || 0) > 0));
+// 按当前报告数据决定哪些图表应有内容 (按次调用 / 项目图在无对应数据时走空态)
+const expectedCharts = CHART_IDS.filter(id => {
+  if (id === 'chart-call') return hasCallChart;
+  if (id === 'chart-project') return hasProjectChart;
+  return true;
+});
+
+// 期望的分组口径 (与 report.js 的 projectGroups / callToolGroups 同口径, 用于校验渲染结果)
+function projectTotals(rows) {
+  const map = new Map();
+  for (const r of rows) {
+    const name = r.project || '(空)';
+    const g = map.get(name) || { tokens: 0, cost: 0 };
+    if (r.unit !== 'call') g.tokens += Number(r.tokens || 0);
+    g.cost += Number(r.cost || 0);
+    map.set(name, g);
+  }
+  return map;
+}
+function callToolTotals(rows) {
+  const map = new Map();
+  for (const r of rows.filter(x => x.unit === 'call')) {
+    const name = r.type || r.model || '(空)';
+    const g = map.get(name) || { count: 0, cost: 0 };
+    g.count += Number(r.tokens || 0);
+    g.cost += Number(r.cost || 0);
+    map.set(name, g);
+  }
+  return map;
+}
+function descendingBy(rows, key) {
+  return rows.every((row, i) => i === 0 || Number(rows[i - 1][key] || 0) >= Number(row[key] || 0));
+}
+
 if (!ROWS.length) {
   console.log('     --  报告内无记录, 跳过数据类检查 (只做空态检查)');
 } else {
-  for (const id of CHART_IDS) {
+  for (const id of expectedCharts) {
     ok(!!env.options[id], `图表 ${id} 渲染出 option`);
   }
 
@@ -187,13 +229,67 @@ if (!ROWS.length) {
       ok(!callS, '无按次计费记录时不添加空的调用曲线');
     }
 
-    // 其他图表不应混入按次计费行: 至少模型对比的类目里不出现纯工具模型
+  // 其他图表不应混入按次计费行: 至少模型对比的类目里不出现纯工具模型
     const callOnlyModels = new Set(
       callRows.map(r => r.model).filter(m => !ROWS.some(x => x.unit !== 'call' && x.model === m))
     );
     const modelCats = ((env.options['chart-model'] || {}).yAxis || {}).data || [];
     const leakedModels = modelCats.filter(m => callOnlyModels.has(m));
     ok(leakedModels.length === 0, '模型对比图不包含按次计费模型', leakedModels);
+  }
+
+  // ── 项目 Token / 费用排序: 固定按 Token 降序, 百分比口径正确 ──
+  if (hasProjectChart) {
+    const projOpt = env.options['chart-project'];
+    const exp = projectTotals(ROWS);
+    const names = [...exp.entries()]
+      .filter(([, g]) => g.tokens > 0 || g.cost > 0).map(([n]) => n);
+    const top = [...((projOpt || {}).yAxis || {}).data || []].reverse();
+    ok(!!projOpt && top.length === names.length && names.every(n => top.includes(n)),
+       '项目排序图包含全部有数据的项目', [`实际: ${top.join(', ')}`]);
+    ok(descendingBy(top.map(n => exp.get(n) || {}), 'tokens'),
+       '项目排序图按 Token 降序排列', [top.join(' > ')]);
+    const pctBad = [];
+    for (const s of (projOpt || {}).series || []) {
+      const key = s.name === 'Tokens' ? 'tokens' : s.name === '费用' ? 'cost' : null;
+      if (!key) continue;
+      const total = names.reduce((a, n) => a + exp.get(n)[key], 0);
+      ((projOpt || {}).yAxis || {}).data.forEach((name, i) => {
+        const want = total ? exp.get(name)[key] / total * 100 : 0;
+        if (Math.abs(Number(s.data[i] || 0) - want) > 0.01) {
+          pctBad.push(`${name} ${s.name}: ${s.data[i]} / ${want.toFixed(2)}`);
+        }
+      });
+    }
+    ok(pctBad.length === 0, '项目排序图各项目占比 = 该项目占总量百分比', pctBad);
+  }
+
+  // ── 按次调用工具 费用 / 次数排序: 只统计按次计费行, 固定按费用降序 ──
+  if (hasCallChart) {
+    const callOpt = env.options['chart-call'];
+    const exp = callToolTotals(ROWS);
+    const names = [...exp.entries()]
+      .filter(([, g]) => g.count > 0 || g.cost > 0).map(([n]) => n);
+    const top = [...((callOpt || {}).yAxis || {}).data || []].reverse();
+    ok(!!callOpt && top.length === names.length && names.every(n => top.includes(n)),
+       '按次调用工具图只包含按次计费类型', [`实际: ${top.join(', ')}`]);
+    ok(descendingBy(top.map(n => exp.get(n) || {}), 'cost'),
+       '按次调用工具图按费用降序排列', [top.join(' > ')]);
+    const costS = ((callOpt || {}).series || []).find(s => s.name === '费用');
+    const countS = ((callOpt || {}).series || []).find(s => s.name === '次数');
+    ok(!!costS && !!countS, '按次调用工具图含费用与次数两个系列');
+    const pctBad = [];
+    for (const [s, key] of [[costS, 'cost'], [countS, 'count']]) {
+      if (!s) continue;
+      const total = names.reduce((a, n) => a + exp.get(n)[key], 0);
+      ((callOpt || {}).yAxis || {}).data.forEach((name, i) => {
+        const want = total ? exp.get(name)[key] / total * 100 : 0;
+        if (Math.abs(Number(s.data[i] || 0) - want) > 0.01) {
+          pctBad.push(`${name} ${s.name}: ${s.data[i]} / ${want.toFixed(2)}`);
+        }
+      });
+    }
+    ok(pctBad.length === 0, '按次调用工具图各工具占比 = 该工具占总量百分比', pctBad);
   }
 
   // ── 每日模型用量: 按日堆叠柱, 模型按总 Token 排名 (与构成对比一致, 多的在底层) ──
@@ -385,9 +481,9 @@ if (!darkRun.ROWS.length) {
   console.log('     --  报告内无记录, 跳过暗色检查 (只做空态检查)');
 } else {
   const darkThemed = darkEnv.inits.filter(i => i.theme === 'apiLedgerDark').map(i => i.id);
-  ok(CHART_IDS.every(id => darkThemed.includes(id)),
-     '切到暗色后五个图表都用暗色主题重建 (主题在 init 时绑定, 必须重建实例)',
-     [`未重建: ${CHART_IDS.filter(id => !darkThemed.includes(id)).join(', ') || '无'}`]);
+  ok(expectedCharts.every(id => darkThemed.includes(id)),
+     '切到暗色后各图表都用暗色主题重建 (主题在 init 时绑定, 必须重建实例)',
+     [`未重建: ${expectedCharts.filter(id => !darkThemed.includes(id)).join(', ') || '无'}`]);
   ok(darkEnv.document.documentElement.dataset.theme === 'dark', '主题选择写到 <html data-theme>');
   ok(darkEnv.localStorage.getItem('apiledger-theme') === 'dark', '主题选择被记住 (localStorage)');
   ok(String(darkEnv.getEl('btn-theme').textContent).includes('浅色'),
@@ -434,11 +530,14 @@ console.log('\n── 空态 ──');
 
 const CASES = [
   { name: '筛选无结果', tail: 'filtered = []; renderCharts();',
-    expect: { 'chart-price': '当前筛选无数据', 'chart-usage': '当前筛选无数据' } },
+    expect: { 'chart-price': '当前筛选无数据', 'chart-usage': '当前筛选无数据',
+              'chart-project': '当前筛选无数据', 'chart-call': '当前筛选无数据' } },
   { name: '有记录但金额全为 0', tail: 'filtered = ROWS.map(r => ({ ...r, cost: 0 })); renderCharts();',
     expect: { 'chart-price': '当前筛选无可计算单价的记录' } },
   { name: '只有按次计费行', tail: 'filtered = ROWS.filter(r => r.unit === "call"); renderCharts();',
     expect: { 'chart-price': '当前筛选无 Tokens 数据', 'chart-usage': '当前筛选无 Tokens 数据' } },
+  { name: '没有按次计费行', tail: 'filtered = ROWS.filter(r => r.unit !== "call"); renderCharts();',
+    expect: { 'chart-call': '当前筛选无按次调用数据' } },
 ];
 
 for (const c of CASES) {
@@ -537,6 +636,31 @@ if (T) {
 
   ok(T.isCallRow({ unit: 'call' }) === true && T.isCallRow({ unit: 'token' }) === false,
      'isCallRow 按 unit 识别按次计费行');
+
+  const projGroups = T.projectGroups([
+    { project: 'A', model: 'm', tokens: 100, cost: 1, unit: 'token' },
+    { project: 'A', model: 's', tokens: 2, cost: 0.5, unit: 'call' },
+    { project: 'B', model: 'm', tokens: 50, cost: 2, unit: 'token' },
+  ]);
+  const projA = projGroups.find(g => g.name === 'A');
+  const projB = projGroups.find(g => g.name === 'B');
+  ok(projGroups.length === 2 && projA && projA.tokens === 100 && projA.cost === 1.5
+     && projB && projB.tokens === 50 && projB.cost === 2,
+     'projectGroups: tokens 只统计 token 行, cost 含按次调用',
+     [JSON.stringify(projGroups.map(g => ({ name: g.name, tokens: g.tokens, cost: g.cost })))]);
+
+  const toolGroups = T.callToolGroups([
+    { type: '网页搜索', model: 'tool-search', tokens: 3, cost: 0.03, unit: 'call' },
+    { type: '网页搜索', model: 'server-tool-search', tokens: 2, cost: 0.02, unit: 'call' },
+    { type: '网页搜索', model: 'm', tokens: 999, cost: 99, unit: 'token' },
+    { type: 'OCR识别', model: 'tools-ocr', tokens: 1, cost: 0.0015, unit: 'call' },
+  ]);
+  const search = toolGroups.find(g => g.name === '网页搜索');
+  ok(toolGroups.length === 2 && search && search.count === 5
+     && Math.abs(search.cost - 0.05) < 1e-9 && search.models.size === 2
+     && search.models.get('tool-search').count === 3,
+     'callToolGroups: 只统计按次计费行, 按 type 汇总并保留模型明细',
+     [JSON.stringify(toolGroups.map(g => ({ name: g.name, count: g.count, cost: g.cost })))]);
 }
 
 console.log(failed ? `\n结果: ${failed} 项 FAIL\n` : '\n结果: 全部通过\n');

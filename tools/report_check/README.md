@@ -27,10 +27,10 @@ node tools/report_check/check.mjs data/report.html
 
 只断言稳定不变量，不写死布局数字：
 
-1. 五个图表容器都拿到了 ECharts option（脚本没崩、函数没改名）
-2. 浅色 / 暗色两套主题都注册了不透明画布背景，且默认渲染下五图同用浅色主题 ——
+1. 七个图表容器都拿到了 ECharts option（脚本没崩、函数没改名）
+2. 浅色 / 暗色两套主题都注册了不透明画布背景，且默认渲染下各图同用浅色主题 ——
    图内文字画在 canvas 像素里，透明画布遇上浏览器强制暗色会被压住看不清
-3. 切到暗色后五图用暗色主题重建（主题在 `init` 时绑定，必须销毁重建）、主题选择落到
+3. 切到暗色后各图用暗色主题重建（主题在 `init` 时绑定，必须销毁重建）、主题选择落到
    `<html data-theme>` 并写进 `localStorage`；均价曲线改用暗色系列配色、图例文字色不写死、
    option 里不残留浅色硬编码
 4. 趋势图费用为柱状、Tokens 为曲线；存在按次计费记录（搜索 / 抓取 / OCR）时，多一条
@@ -42,8 +42,9 @@ node tools/report_check/check.mjs data/report.html
 7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
 8. 各图表 tooltip 文案不含 `undefined` / `NaN`；构成对比 tooltip 的类型行带 2 位小数自身均价，无底部整行均价与调价过程
 9. 空态（筛选无结果 / 金额全为 0 / 只有按次计费行）不抛异常，且给出对应空态提示
-10. `window.__reportTest` 暴露的纯函数（`bucketType` / `aggregateByDate` / `periodSum` /
-   `dailyUsageGroups` / `effectiveUnitPrice` / `isCallRow` 等）可直接调用且口径正确 —— 报告脚本已外置到 `src/report.js`，
+10. 项目排序图按 Token 降序；按次调用工具图只统计 `unit=call` 行、按费用降序，百分比口径与明细一致
+11. `window.__reportTest` 暴露的纯函数（`bucketType` / `aggregateByDate` / `periodSum` /
+   `dailyUsageGroups` / `projectGroups` / `callToolGroups` / `effectiveUnitPrice` / `isCallRow` 等）可直接调用且口径正确 —— 报告脚本已外置到 `src/report.js`，
    后续单测可直接用这个钩子；其中 fmtTokens / tokenAxis 校验 token 用量的自适应单位（<1K 整数 / ≥1K 保留 1 位 K / ≥1M 保留 3 位 M），数轴名称与刻度同口径
 
 ## 限制

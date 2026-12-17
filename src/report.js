@@ -5,7 +5,7 @@
  * JS 占位符), 生成的 HTML 仍是单文件自包含。模板只管 HTML/CSS 与数据占位, 本文件管:
  *   - 主题切换与 ECharts 主题注册
  *   - 汇总卡片 / 趋势 / 模型对比 / 项目排序 / 按次调用工具排序 / 构成堆叠 /
- *     每日用量 / 每日均价 图表
+ *     每日用量 / 每日平台用量 / 每日均价 图表
  *   - 筛选、明细表排序与翻页
  *
  * 依赖同一 script 块内先声明的 DATA / PALETTE 与 echarts (配色由 report.py 注入)。
@@ -77,7 +77,7 @@ let pageSize = 30;            // 明细表每页条数 (Infinity = 全部)
 
 // 图表实例与指标状态
 const charts = {};
-const chartMetric = { stack: 'tokens', usage: 'tokens' };  // 可切换指标: 构成堆叠 / 每日用量
+const chartMetric = { stack: 'tokens', usage: 'tokens', platformUsage: 'tokens' };  // 可切换指标: 构成堆叠 / 每日用量
 let trendGran = '日';
 let priceAxisScale = 'value';  // 均价图纵轴刻度: value 线性 (默认, 读数更准) / log 对数 (看相对变化)
 
@@ -248,16 +248,16 @@ function typeStackGroups(rowsArg) {
     .slice(0, 15);
 }
 
-// 每日 × 平台·模型用量: [{ label, tokenTotal, costTotal, daily: Map(date -> {tokens, cost}) }]
-// 口径与 typeStackGroups 一致 (排除按次计费行, 同模型跨平台分列); 模型顺序固定按 token
-// 总量降序 —— 与「模型 Token / 费用构成对比」一致, 切到费用也不重排; Top-15 也按 token 取。
-function dailyUsageGroups(rowsArg) {
+// 每日 × 分组用量: [{ label, tokenTotal, costTotal, daily: Map(date -> {tokens, cost}) }]
+// 口径与 typeStackGroups 一致 (排除按次计费行); 顺序固定按 token 总量降序, 切到费用也不重排;
+// Top-15 也按 token 取。labelOf 决定按什么分组 (平台·模型 / 平台)。
+function dailyUsageGroupsBy(rowsArg, labelOf) {
   const map = new Map();
   const rows = [...(rowsArg || filtered)].filter(r => !isCallRow(r));
   for (const r of rows) {
     const d = String(r.bill_start).slice(0, 10);
     if (!d) continue;
-    const label = r.platform ? `${r.platform} · ${r.model || '(空)'}` : (r.model || '(空)');
+    const label = labelOf(r);
     let g = map.get(label);
     if (!g) {
       g = { label, tokenTotal: 0, costTotal: 0, daily: new Map() };
@@ -275,6 +275,17 @@ function dailyUsageGroups(rowsArg) {
     .filter(g => g.tokenTotal > 0 || g.costTotal > 0)
     .sort((a, b) => b.tokenTotal - a.tokenTotal || b.costTotal - a.costTotal)
     .slice(0, 15);
+}
+
+// 每日 × 平台·模型用量 (用于「每日模型用量变化趋势」), 同模型跨平台分列
+function dailyUsageGroups(rowsArg) {
+  return dailyUsageGroupsBy(rowsArg, r =>
+    r.platform ? `${r.platform} · ${r.model || '(空)'}` : (r.model || '(空)'));
+}
+
+// 每日 × 平台用量 (用于「每日平台用量变化趋势」), 按平台汇总全部模型
+function dailyPlatformUsageGroups(rowsArg) {
+  return dailyUsageGroupsBy(rowsArg, r => r.platform || '(空)');
 }
 
 // 按项目聚合: tokens 只统计 token 计量行, cost 含全部行 (按次调用也是项目支出)。
@@ -801,18 +812,18 @@ function renderStack() {
   }, true);
 }
 
-// ── 每日模型用量变化趋势: 按日 × 模型堆叠柱形图 (Token / 费用切换) ──
-// 堆叠顺序自下而上即 series 顺序 → Token 用量最多的模型在底层, 少的在上; 模型顺序
-// 固定与「模型 Token / 费用构成对比」一致 (按总 Token 排), 切费用不重排。按次计费行不参与。
-function renderUsageTrend() {
-  const el = document.getElementById('chart-usage');
-  const metric = chartMetric.usage;
+// ── 每日用量变化趋势: 按日 × 分组堆叠柱形图 (Token / 费用切换) ──
+// 堆叠顺序自下而上即 series 顺序 → Token 用量最多的分组在底层, 少的在上; 分组顺序固定
+// 按总 Token 排, 切费用不重排。按次计费行不参与。
+function renderDailyUsage(elId, chartId, metricKey, groupsFn) {
+  const el = document.getElementById(elId);
+  const metric = chartMetric[metricKey];
   if (!filtered.length) { showEmpty(el, '当前筛选无数据'); return; }
   const tokenRows = filtered.filter(r => !isCallRow(r));
   if (!tokenRows.length) { showEmpty(el, '当前筛选无 Tokens 数据'); return; }
-  const groups = dailyUsageGroups(tokenRows);
+  const groups = groupsFn(tokenRows);
   if (!groups.length) { showEmpty(el, '当前筛选无数据'); return; }
-  const chart = getChart('usage', el);
+  const chart = getChart(chartId, el);
   if (!chart) return;
 
   // 日期取筛选范围内全部日期并逐日补齐 (与「使用趋势」同口径: 无使用的日期也占位)
@@ -875,6 +886,14 @@ function renderUsageTrend() {
     },
     series,
   }, true);
+}
+
+// 每日模型用量变化趋势 / 每日平台用量变化趋势
+function renderUsageTrend() {
+  renderDailyUsage('chart-usage', 'usage', 'usage', dailyUsageGroups);
+}
+function renderPlatformUsageTrend() {
+  renderDailyUsage('chart-platform-usage', 'platformUsage', 'platformUsage', dailyPlatformUsageGroups);
 }
 
 // ── 各模型每日均价曲线: 每模型一条线, 逐日展开 renderStack 的均价 ──
@@ -989,6 +1008,7 @@ function renderCharts() {
   renderCallBar();
   renderStack();
   renderUsageTrend();
+  renderPlatformUsageTrend();
   renderAvgPrice();
 }
 
@@ -1131,7 +1151,8 @@ document.querySelectorAll('#tabs-gran button').forEach(btn => {
 });
 
 // 构成堆叠 / 每日用量指标切换 (Token / 费用)
-[['tabs-stack', 'stack', renderStack], ['tabs-usage', 'usage', renderUsageTrend]].forEach(([tabsId, key, render]) => {
+[['tabs-stack', 'stack', renderStack], ['tabs-usage', 'usage', renderUsageTrend],
+ ['tabs-platform-usage', 'platformUsage', renderPlatformUsageTrend]].forEach(([tabsId, key, render]) => {
   document.querySelectorAll('#' + tabsId + ' button').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#' + tabsId + ' button').forEach(b => b.classList.remove('active'));
@@ -1222,6 +1243,7 @@ document.getElementById('btn-reset').addEventListener('click', resetFilters);
 window.addEventListener('resize', () => {
   Object.values(charts).forEach(c => c.resize());
   renderUsageTrend(); // 图例换行数 / 底部留白随容器宽度变化, 需重算
+  renderPlatformUsageTrend();
   renderAvgPrice();
 });
 
@@ -1252,6 +1274,7 @@ if (typeof window !== 'undefined') {
   window.__reportTest = {
     bucketIndex, bucketType, isCallRow, effectiveUnitPrice,
     groupSum, aggregateByDate, periodKey, periodSum, typeStackGroups, dailyUsageGroups,
+    dailyPlatformUsageGroups,
     projectGroups, callToolGroups,
     niceAxis, fmtPrice, priceCell,
     fmtNum, fmtCost, fmtCost2, fmtTokens, fmtMetric, tokenUnit, tokenAxis,

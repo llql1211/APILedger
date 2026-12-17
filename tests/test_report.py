@@ -144,7 +144,7 @@ class TestBuildHtml:
         # 类型分布饼图、模型分布饼图、平台占比饼图已删除
         assert 'chart-typepie' not in html
         assert 'chart-modelpie' not in html
-        assert 'chart-platform' not in html
+        assert 'id="chart-platform"' not in html
 
     def test_project_chart_wired(self, seeded_db):
         """项目 Token / 费用排序图: 容器与渲染流程齐全, 位于模型构成对比下方, 无排序切换按钮"""
@@ -185,6 +185,18 @@ class TestBuildHtml:
         assert '<button data-m="tokens" class="active">Token</button>' in html
         assert '<button data-m="cost">费用</button>' in html
         assert html.index('id="chart-usage"') < html.index('id="chart-price"')
+
+    def test_daily_platform_usage_chart_wired(self, seeded_db):
+        """每日平台用量: 位于每日模型用量下方, 同样支持 Token/费用切换"""
+        html = build_html(seeded_db)
+        assert html.count("renderPlatformUsageTrend") >= 4  # 定义 + renderCharts + 切 tab + resize
+        assert 'id="chart-platform-usage"' in html
+        assert 'id="tabs-platform-usage"' in html
+        assert '<h3>每日平台用量变化趋势</h3>' in html
+        assert html.index('id="chart-usage"') < html.index('id="chart-platform-usage"')
+        assert html.index('id="chart-platform-usage"') < html.index('id="chart-price"')
+        assert "function dailyPlatformUsageGroups" in html
+        assert "dailyPlatformUsageGroups," in html
 
     def test_trend_has_no_average_line(self):
         """使用趋势图不再绘制费用均值线"""

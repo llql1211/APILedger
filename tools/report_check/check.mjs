@@ -4,12 +4,13 @@
  * 用途: 无需浏览器, 跑一遍 data/report.html 内嵌的图表脚本, 校验"数据口径 /
  *       tooltip 文案 / 空态"这类渲染出来看不出、只能靠肉眼的隐性问题。
  *       校验项全部是稳定不变量 (不写死布局数字):
- *         1. 七个图表容器都拿到了 ECharts option (脚本没崩、没改名)
+ *         1. 八个图表容器都拿到了 ECharts option (脚本没崩、没改名)
  *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里各图同主题
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
  *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"按次调用"曲线
  *         5. 每日用量: 按日堆叠柱, 模型固定按总 Token 排名 (与构成对比一致, 多的在下),
- *            切费用不重排, 两种指标的堆叠合计均与明细一致; 图例悬停灰显联动不被 hoverLayer 优化关闭
+ *            切费用不重排, 两种指标的堆叠合计均与明细一致; 图例悬停灰显联动不被 hoverLayer 优化关闭;
+ *            每日平台用量同口径 (按平台汇总, Token/费用切换, 切费用不重排)
  *         6. 均价曲线每个点都等于当日该模型 费用/用量 折算均价, 且不含按次计费行
  *         7. 均价 tooltip 的类型占比合计 100.00% 且保留 2 位小数
  *         8. 各图表 tooltip 文案不含 undefined / NaN
@@ -48,7 +49,7 @@ if (scriptStart < 0) {
 const scriptBody = html.slice(scriptStart, html.lastIndexOf('</script>')).trim();
 
 const CHART_IDS = [
-  'chart-trend', 'chart-model', 'chart-stack', 'chart-usage', 'chart-price',
+  'chart-trend', 'chart-model', 'chart-stack', 'chart-usage', 'chart-platform-usage', 'chart-price',
   'chart-project', 'chart-call',
 ];
 // 趋势图第三曲线名 (所有按次计费项合计; 分类明细在 tooltip), 与 src/report.js 保持一致
@@ -344,7 +345,9 @@ if (!ROWS.length) {
 
   // 切到费用: 纵轴单位随之切换, 模型顺序/颜色保持总 Token 排名, 合计改为各模型费用
   const costEnv = makeEnv();
-  runReport(costEnv, 'filtered = ROWS; chartMetric.usage = "cost"; renderUsageTrend();');
+  runReport(costEnv,
+    'filtered = ROWS; chartMetric.usage = "cost"; chartMetric.platformUsage = "cost";'
+    + ' renderUsageTrend(); renderPlatformUsageTrend();');
   const costOpt = costEnv.options['chart-usage'];
   if (!costOpt) {
     ok(false, '切到费用后每日模型用量图未渲染, 无法校验');
@@ -360,6 +363,73 @@ if (!ROWS.length) {
       return Math.abs(sum(s.data) - want) < 0.01;
     });
     ok(modelOk, '费用口径下每个模型的堆叠合计 = 该模型费用 (不含按次计费)');
+  }
+
+  // ── 每日平台用量: 按日堆叠柱, 平台按总 Token 降序, 堆叠合计与明细一致 ──
+  const platformOf = r => r.platform || '(空)';
+  const rowsByPlatform = new Map();
+  for (const r of ROWS.filter(x => x.unit !== 'call')) {
+    if (!rowsByPlatform.has(platformOf(r))) rowsByPlatform.set(platformOf(r), []);
+    rowsByPlatform.get(platformOf(r)).push(r);
+  }
+  const platformOpt = env.options['chart-platform-usage'];
+  let platformLabels = [];
+  if (!platformOpt) {
+    ok(false, '每日平台用量图未渲染, 无法校验');
+  } else {
+    const sum = a => (a || []).reduce((s, v) => s + Number(v || 0), 0);
+    ok((platformOpt.series || []).length > 0
+       && platformOpt.series.every(s => s.type === 'bar' && s.stack === 'usage'),
+       '每日平台用量为堆叠柱形图',
+       [platformOpt.series.map(s => s.type + '/' + s.stack).join(', ')]);
+    ok(String(platformOpt.yAxis && platformOpt.yAxis.name).includes('Tokens'),
+       '每日平台用量默认选中 Token', [`实际: ${platformOpt.yAxis && platformOpt.yAxis.name}`]);
+    const totals = platformOpt.series.map(s => sum(s.data));
+    ok(totals.every((v, i) => i === 0 || totals[i - 1] >= v),
+       '平台按总 Token 降序堆叠 (用量最多的在底层)',
+       [totals.map(v => Number(v).toFixed(2)).join(' ≥ ')]);
+    const wantPlatforms = [...rowsByPlatform.entries()]
+      .map(([name, rows]) => ({ name,
+        tokens: sum(rows.map(r => r.tokens)), cost: sum(rows.map(r => r.cost)) }))
+      .filter(g => g.tokens > 0 || g.cost > 0)
+      .sort((a, b) => b.tokens - a.tokens || b.cost - a.cost)
+      .slice(0, 15);
+    platformLabels = platformOpt.series.map(s => s.name);
+    ok(platformLabels.join('|') === wantPlatforms.map(g => g.name).join('|'),
+       '每日平台用量按平台汇总且顺序固定按总 Token 排名',
+       [`每日平台: ${platformLabels.join(', ')}`, `期望: ${wantPlatforms.map(g => g.name).join(', ')}`]);
+    const platformOk = platformOpt.series.every(s => {
+      const want = sum((rowsByPlatform.get(s.name) || []).map(r => r.tokens));
+      return Math.abs(sum(s.data) - want) < 1e-6;
+    });
+    ok(platformOk, '每个平台的堆叠合计 = 该平台 token 行用量 (不含按次计费)');
+    const labels = new Set(platformLabels);
+    const dayBad = [];
+    platformOpt.xAxis.data.forEach((d, i) => {
+      const got = platformOpt.series.reduce((s, ser) => s + Number(ser.data[i] || 0), 0);
+      const want = ROWS.filter(r => r.unit !== 'call' && labels.has(platformOf(r))
+                  && String(r.bill_start).slice(0, 10) === d)
+        .reduce((s, r) => s + Number(r.tokens || 0), 0);
+      if (got !== want) dayBad.push(`${d}: ${got} / ${want}`);
+    });
+    ok(dayBad.length === 0, '每日平台图每一日堆叠合计 = 当日 token 行用量', dayBad);
+  }
+
+  const platformCostOpt = costEnv.options['chart-platform-usage'];
+  if (!platformCostOpt) {
+    ok(false, '切到费用后每日平台用量图未渲染, 无法校验');
+  } else {
+    const sum = a => (a || []).reduce((s, v) => s + Number(v || 0), 0);
+    ok(String(platformCostOpt.yAxis && platformCostOpt.yAxis.name).includes('费用'),
+       '切换到费用后每日平台图纵轴单位改为费用(¥)',
+       [`实际: ${platformCostOpt.yAxis && platformCostOpt.yAxis.name}`]);
+    ok(platformCostOpt.series.map(s => s.name).join('|') === platformLabels.join('|'),
+       '费用口径下平台顺序不重排, 仍按总 Token 排名',
+       [`Token: ${platformLabels.join(', ')}`,
+        `费用: ${platformCostOpt.series.map(s => s.name).join(', ')}`]);
+    const platformOk = platformCostOpt.series.every(s =>
+      Math.abs(sum(s.data) - sum((rowsByPlatform.get(s.name) || []).map(r => r.cost))) < 0.01);
+    ok(platformOk, '费用口径下每个平台的堆叠合计 = 该平台费用 (不含按次计费)');
   }
 
   // ── 均价曲线: 每个点必须是当日该模型 费用/tokens 的实时折算均价 ──
@@ -433,7 +503,7 @@ if (!ROWS.length) {
     } else if (id === 'chart-stack') {
       const i = Math.floor(opt.series[0].data.length / 2);
       samples = [opt.series.map(s => ({ axisValue: opt.yAxis.data[i], dataIndex: i, seriesName: s.name, marker: '■', value: s.data[i] }))];
-    } else if (id === 'chart-usage') {
+    } else if (id === 'chart-usage' || id === 'chart-platform-usage') {
       const i = Math.floor(opt.xAxis.data.length / 2);
       samples = [opt.series.map(s => ({ axisValue: opt.xAxis.data[i], seriesName: s.name, marker: '■', value: s.data[i] }))];
     } else if (id === 'chart-trend') {
@@ -531,11 +601,13 @@ console.log('\n── 空态 ──');
 const CASES = [
   { name: '筛选无结果', tail: 'filtered = []; renderCharts();',
     expect: { 'chart-price': '当前筛选无数据', 'chart-usage': '当前筛选无数据',
+              'chart-platform-usage': '当前筛选无数据',
               'chart-project': '当前筛选无数据', 'chart-call': '当前筛选无数据' } },
   { name: '有记录但金额全为 0', tail: 'filtered = ROWS.map(r => ({ ...r, cost: 0 })); renderCharts();',
     expect: { 'chart-price': '当前筛选无可计算单价的记录' } },
   { name: '只有按次计费行', tail: 'filtered = ROWS.filter(r => r.unit === "call"); renderCharts();',
-    expect: { 'chart-price': '当前筛选无 Tokens 数据', 'chart-usage': '当前筛选无 Tokens 数据' } },
+    expect: { 'chart-price': '当前筛选无 Tokens 数据', 'chart-usage': '当前筛选无 Tokens 数据',
+              'chart-platform-usage': '当前筛选无 Tokens 数据' } },
   { name: '没有按次计费行', tail: 'filtered = ROWS.filter(r => r.unit !== "call"); renderCharts();',
     expect: { 'chart-call': '当前筛选无按次调用数据' } },
 ];
@@ -632,6 +704,21 @@ if (T) {
   ok(sameOrder.length === 2 && sameOrder[0].label === 'P · B' && sameOrder[1].label === 'P · A',
      'dailyUsageGroups 顺序只按 token, 不随费用变化',
      [JSON.stringify(sameOrder.map(g => ({ label: g.label, total: g.tokenTotal,
+       cost: g.costTotal })))]);
+
+  const byPlatform = T.dailyPlatformUsageGroups([
+    { bill_start: '2026-08-01', platform: 'P', model: 'A', tokens: 100, cost: 10 },
+    { bill_start: '2026-08-01', platform: 'Q', model: 'B', tokens: 400, cost: 5 },
+    { bill_start: '2026-08-02', platform: 'P', model: 'A', tokens: 200, cost: 20 },
+    { bill_start: '2026-08-01', platform: 'Q', model: 'S', tokens: 2, cost: 99, unit: 'call' },
+  ]);
+  ok(byPlatform.length === 2 && byPlatform[0].label === 'Q'
+     && byPlatform[0].tokenTotal === 400 && byPlatform[0].costTotal === 5
+     && byPlatform[1].label === 'P'
+     && byPlatform[1].daily.get('2026-08-02').tokens === 200
+     && byPlatform[1].costTotal === 30,
+     'dailyPlatformUsageGroups 按平台汇总、按 token 降序并排除按次计费行',
+     [JSON.stringify(byPlatform.map(g => ({ label: g.label, total: g.tokenTotal,
        cost: g.costTotal })))]);
 
   ok(T.isCallRow({ unit: 'call' }) === true && T.isCallRow({ unit: 'token' }) === false,

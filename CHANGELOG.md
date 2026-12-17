@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 新增入库示例模板 `data/project_map.example.json`，个人映射文件 `data/project_map.json` 不入库
 - 新增「项目 Token / 费用排序」图，展示项目 Token 与费用两根横向条，按 Token 降序排列
 - 新增「按次调用工具 费用 / 次数排序」图，展示各调用工具费用与次数两根横向条，按费用降序排列
+- 新增「每日平台用量变化趋势」图，在「每日模型用量变化趋势」下方按平台展示每日 Token / 费用堆叠柱形趋势
 
 ### Changed
 - `pixi run rebuild` 改为原地全量重建：清空数据库后直接读取 `data/archive/` 重导，不再把归档文件搬回 `data/input/`、不再删除数据库文件（新增对应命令行参数 `--rebuild`）；完成后生成报告并自动打开浏览器；`data/archive/` 无账单时直接报错且不改动数据库

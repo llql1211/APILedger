@@ -21,6 +21,8 @@ APILedger - API 账单管理工具 (命令行入口)
     --replace-lower  部分重叠时也以新账单为准 (用于明确的向下修正)
     --no-report    只导入, 不生成报告
     --report-only  只根据现有数据库重新生成报告 (不导入账单、不重建数据库)
+    --rebuild      原地全量重建数据库: 清空数据库, 直接读取 data/archive/ 重导
+                   (不移动文件、不读 data/input/), 完成后生成报告并打开浏览器
     --no-open      生成报告但不弹出浏览器
 """
 
@@ -36,6 +38,7 @@ from importer import (
     prepare_input_files,
     process_single_file,
     process_single_file_replace,
+    scan_archive_files,
     commit_import,
     NoPresetError,
 )
@@ -186,6 +189,58 @@ def _print_import_summary(stats: dict, dry_run: bool) -> None:
         parts.append(f"{stats['errors']} 个文件出错")
     suffix = " (dry-run, 未写入未归档)" if dry_run else ""
     print(f"导入完成: {' | '.join(parts)}{suffix}")
+
+
+# ═══════════════════════════════════════════════════
+# 全量重建 (原地读 archive/, 不搬文件)
+# ═══════════════════════════════════════════════════
+
+def run_rebuild(db: Database, replace_lower: bool = False) -> dict:
+    """
+    原地全量重建数据库: 清空现有记录, 直接读取 data/archive/ 中的账单重导。
+
+    不移动 / 不归档任何文件 (archive/ 内容保持原样), 也不读取 data/input/。
+    文件逐个走默认替换流程 (同一套删旧 + 写新事务); 单个文件失败只计入 errors,
+    继续处理其余文件。返回统计 dict。
+    """
+    files = scan_archive_files()
+    if not files:
+        raise FileNotFoundError(
+            "data/archive/ 中没有可导入的账单文件, 已中止重建 (数据库未改动)"
+        )
+
+    db.clear()
+    print(f"[重建] 清空数据库, 从 data/archive/ 重新导入 {len(files)} 个文件\n")
+
+    stats = {"files": len(files), "records": 0, "written": 0, "replaced": 0,
+             "merged": 0, "kept": 0, "errors": 0}
+    for fpath in files:
+        fname = os.path.basename(fpath)
+        try:
+            res = process_single_file_replace(
+                db, fpath, replace_lower=replace_lower, keep_source=True,
+                manage_files=False,
+            )
+        except NoPresetError as e:
+            print(f"\n  [跳过] {fname}: 无匹配预设")
+            for line in str(e).splitlines():
+                print(f"      {line.strip()}")
+            print()
+            stats["errors"] += 1
+            continue
+        except Exception as e:
+            print(f"  [错误] {fname}: {e}\n")
+            stats["errors"] += 1
+            continue
+
+        stats["records"] += res["records"]
+        stats["written"] += res["written"]
+        stats["replaced"] += len(res["replaced"])
+        stats["merged"] += len(res["merged"])
+        stats["kept"] += res["kept"]
+
+    _print_import_summary(stats, False)
+    return stats
 
 
 # ═══════════════════════════════════════════════════
@@ -348,6 +403,9 @@ def main():
     parser.add_argument("--no-report", action="store_true", help="只导入, 不生成报告")
     parser.add_argument("--report-only", action="store_true",
                         help="只根据现有数据库重新生成报告 (不导入账单、不重建数据库)")
+    parser.add_argument("--rebuild", action="store_true",
+                        help="原地全量重建数据库: 清空数据库后直接读取 data/archive/ "
+                             "重新导入 (不移动文件、不读 data/input/)")
     parser.add_argument("--no-open", action="store_true", help="生成报告但不弹出浏览器")
     args = parser.parse_args()
 
@@ -357,9 +415,22 @@ def main():
         parser.error("--report-only 与 --no-report 不能同时使用")
     if args.report_only and args.paths:
         parser.error("--report-only 不接受账单路径")
+    if args.rebuild:
+        if args.report_only:
+            parser.error("--rebuild 与 --report-only 不能同时使用")
+        if args.paths:
+            parser.error("--rebuild 不接受账单路径 (只读 data/archive/)")
+        if args.dry_run:
+            parser.error("--rebuild 不支持 --dry-run")
+        if args.legacy:
+            parser.error("--rebuild 使用默认替换流程, 不支持 --legacy")
+        if args.force or args.yes:
+            parser.error("--rebuild 使用默认替换流程, 不支持 --force / --yes")
+        if args.delete_source:
+            parser.error("--rebuild 不移动/不删除文件, 不支持 --delete-source")
 
     files = []
-    if not args.report_only:
+    if not args.report_only and not args.rebuild:
         try:
             files = collect_input_files(args.paths)
         except (FileNotFoundError, ValueError) as e:
@@ -372,6 +443,18 @@ def main():
     db = Database()
     db.connect()
     try:
+        if args.rebuild:
+            try:
+                run_rebuild(db, replace_lower=args.replace_lower)
+            except FileNotFoundError as e:
+                parser.error(str(e))
+            if not args.no_report:
+                path = export_report(db)
+                print(f"\n报告已生成: {path}")
+                if not args.no_open:
+                    open_in_browser(path)
+            return
+
         if args.report_only:
             path = export_report(db)
             print(f"\n报告已生成: {path}")

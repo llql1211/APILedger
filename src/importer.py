@@ -70,6 +70,11 @@ def scan_input_files() -> List[str]:
     return _scan_dir(INPUT_DIR)
 
 
+def scan_archive_files() -> List[str]:
+    """扫描 archive/ 目录, 返回所有 .xlsx / .csv / .zip 文件路径 (按修改时间排序)"""
+    return _scan_dir(ARCHIVE_DIR)
+
+
 def is_in_input_dir(path: str) -> bool:
     """判断路径是否位于 input/ 内 (input/ 是暂存区, 导入后文件会被移走)。"""
     base = os.path.normcase(os.path.abspath(INPUT_DIR))
@@ -670,6 +675,7 @@ def process_single_file_replace(
     dry_run: bool = False,
     replace_lower: bool = False,
     keep_source: bool = False,
+    manage_files: bool = True,
 ) -> Dict[str, Any]:
     """
     单文件导入 (替换模式): 新账单替换同平台、日期范围重叠的旧账单。
@@ -687,6 +693,9 @@ def process_single_file_replace(
     keep_source=True 时归档用复制, 原位置文件保留 (命令行传入外部路径时使用,
     删除由调用方在成功后决定)。
 
+    manage_files=False 用于原地重建: 只读文件、写数据库, 不展开重命名、不归档、
+    不把不再引用的旧归档移入 old/ (数据库清空重导时, 磁盘上的归档保持原样)。
+
     返回:
     {
         "filename":   str,
@@ -701,14 +710,15 @@ def process_single_file_replace(
     }
     """
     # 原始账单 (zip / 平台导出命名) 先展开并重命名, 再按规范文件名导入
-    filepath = normalize_input_file(
-        filepath, archive_raw=not dry_run, keep_source=keep_source
-    ) or filepath
+    if manage_files:
+        filepath = normalize_input_file(
+            filepath, archive_raw=not dry_run, keep_source=keep_source
+        ) or filepath
     filename = os.path.basename(filepath)
     records = parse_records_from_file(filepath)
 
     if not records:
-        if not dry_run:
+        if not dry_run and manage_files:
             archive_file(filepath, keep_source=keep_source)
         return {
             "filename": filename, "platforms": [], "date_range": None,
@@ -748,12 +758,14 @@ def process_single_file_replace(
     )
     # 不再被任何贡献明细引用的旧账单 (整份替换, 或部分合并后旧贡献已全部让位)
     # 从 archive/ 移入 old/ 留档; 仍承载数据的旧账单继续留在 archive/
-    active_sources = set(db.list_source_files())
-    for old_name in dict.fromkeys(replaced + merged):
-        if old_name not in active_sources:
-            retire_archive_file(old_name)
+    if manage_files:
+        active_sources = set(db.list_source_files())
+        for old_name in dict.fromkeys(replaced + merged):
+            if old_name not in active_sources:
+                retire_archive_file(old_name)
     _print_kept(result["kept_rows"])
-    archive_file(filepath, keep_source=keep_source)
+    if manage_files:
+        archive_file(filepath, keep_source=keep_source)
 
     return {
         "filename": filename, "platforms": platforms, "date_range": new_range,

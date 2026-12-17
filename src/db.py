@@ -220,6 +220,22 @@ class Database:
         cur.execute("DROP TABLE IF EXISTS api_records")
         self.conn.commit()
 
+    def clear(self) -> None:
+        """
+        原地清空全部记录 (保留表结构与数据库文件), 供全量重建使用。
+        贡献明细与聚合表在同一事务内清空; 重建过程中若中途失败,
+        已清空的数据不会凭空恢复, 需重新导入归档账单。
+        """
+        with self.conn:
+            self.conn.execute("DELETE FROM record_sources")
+            self.conn.execute("DELETE FROM api_records")
+            # 自增 id 也从 1 重新开始, 与删库重建的结果一致
+            if self._table_exists("sqlite_sequence"):
+                self.conn.execute(
+                    "DELETE FROM sqlite_sequence WHERE name IN "
+                    "('api_records', 'record_sources')"
+                )
+
     def close(self):
         if self.conn:
             self.conn.close()

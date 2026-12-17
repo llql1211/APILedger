@@ -27,11 +27,14 @@
 
 ## 重建数据库
 
-`pixi run rebuild` — 全量重建数据库：
+`pixi run rebuild`（= `python src/main.py --rebuild`）— 原地全量重建数据库：
 
-1. 将 `data/archive/` 中的账单文件移回 `data/input/`
-2. 删除旧数据库 `data/api_ledger.db`
-3. 重新运行主程序（导入 → 生成报告）
+1. 清空数据库中的记录（保留表结构与数据库文件）
+2. 直接读取 `data/archive/` 中的账单逐个重导（使用默认替换 / 合并规则）
+3. 生成报告并自动打开浏览器（`--no-open` 可关闭，`--no-report` 跳过报告）
+
+全程不移动、不归档、不删除任何文件：`data/archive/` 保持原样，`data/input/` 不参与重建，`data/old/`、`data/raw/` 也不改动。
+`data/archive/` 没有可导入的账单时直接报错退出，数据库保持不动。
 
 适用于预设规则变更（列映射 / 金额口径等）后，需要用新规则重算全部历史数据的情况。原 `rebuild_db.bat` 已由该任务替代。
 

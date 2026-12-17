@@ -33,6 +33,7 @@ API 账单数据管理与可视化工具（命令行导入 + 自包含 HTML 报�
 | `--replace-lower` | 部分重叠时也以新账单为准（用于明确的向下修正） |
 | `--no-report` | 只导入，不生成报告 |
 | `--report-only` | 只根据现有数据库重新生成报告，不导入账单、不重建数据库 |
+| `--rebuild` | 原地全量重建数据库：清空数据库后直接读取 `data/archive/` 重导，不移动文件、不读 `data/input/`；完成后生成报告并打开浏览器 |
 | `--no-open` | 生成报告但不弹出浏览器 |
 
 ## HTML 报告概览
@@ -89,6 +90,6 @@ APILedger/
 | :--- | :--- |
 | `pixi run start` | 正常运行（导入新账单 + 替换重叠旧账单 + 生成报告） |
 | `pixi run report` | 仅重建展示层（按现有数据库重新生成报告，不导入账单、不重建数据库） |
-| `pixi run rebuild` | 全量重建数据库（预设规则变更后重算历史数据） |
+| `pixi run rebuild` | 原地全量重建数据库（预设规则变更后重算历史数据；不移动文件） |
 | `pixi run python -m pytest` | 跑测试套件 |
 | `pixi run check-report` | 校验报告图表 JS（需先生成报告） |

@@ -149,6 +149,130 @@ class TestReportOnly:
         assert "Paratera" in html
 
 
+class TestRebuild:
+    """--rebuild: 原地读 archive/ 重导, 不移动任何文件, 完成后打开报告"""
+
+    def test_rebuild_in_place_reads_archive(self, main_env, capsys, monkeypatch):
+        import main
+
+        (input_dir, archive_dir), factory, out_dir = main_env
+        factory(os.path.join(input_dir, "paratera_2026-08-01_2026-08-31.csv"),
+                [make_paratera_row(desc="输入:1,000tokens", cost=0.5)])
+        run_main(monkeypatch, "--no-open")
+        capsys.readouterr()
+
+        archive_files = {
+            name: (os.path.getmtime(os.path.join(archive_dir, name)),
+                   open(os.path.join(archive_dir, name), "rb").read())
+            for name in os.listdir(archive_dir)
+        }
+        # 数据库里塞一条脏数据, 重建后被归档账单重算覆盖
+        db = main.Database()
+        db.connect()
+        db.upsert_batch([{
+            "bill_start": "2026-08-01", "platform": "Paratera", "project": "vscode",
+            "model": "DeepSeek-V4-Flash", "type": "输入", "tokens": 1,
+            "cost": 0.01, "source_file": "stale.csv",
+        }])
+        db.close()
+
+        opened = run_main(monkeypatch, "--rebuild")
+        out = capsys.readouterr().out
+        assert "[重建] 清空数据库" in out
+        assert "报告已生成" in out
+        assert len(opened) == 1 and opened[0].endswith("report.html")  # 自动打开报告
+        # archive/ 原地保留: 文件内容与修改时间不变
+        assert set(os.listdir(archive_dir)) == set(archive_files)
+        for name, (mtime, content) in archive_files.items():
+            path = os.path.join(archive_dir, name)
+            assert os.path.getmtime(path) == mtime
+            assert open(path, "rb").read() == content
+        assert os.listdir(input_dir) == []  # 文件没有被搬回 input/
+
+        db = main.Database()
+        db.connect()
+        rows = db.get_all()
+        db.close()
+        assert len(rows) == 1
+        assert rows[0]["tokens"] == 1000
+        assert rows[0]["cost"] == pytest.approx(0.5)
+        assert "stale.csv" not in {r["source_file"] for r in rows}
+
+    def test_rebuild_ignores_input_dir(self, main_env, capsys, monkeypatch):
+        (input_dir, archive_dir), factory, _ = main_env
+        factory(os.path.join(input_dir, "paratera_2026-08-01_2026-08-31.csv"),
+                [make_paratera_row(desc="输入:1,000tokens", cost=0.5)])
+        run_main(monkeypatch, "--no-open")
+        capsys.readouterr()
+
+        # 新的待导入文件放在 input/: 重建只读 archive/, 不动 input/
+        pending = factory(
+            os.path.join(input_dir, "paratera_2026-10-01_2026-10-31.csv"),
+            [make_paratera_row(desc="输入:9,999tokens", cost=9.9)],
+        )
+        run_main(monkeypatch, "--rebuild")
+        out = capsys.readouterr().out
+        assert "[重建]" in out
+        assert os.path.exists(pending)
+        assert not os.path.exists(
+            os.path.join(archive_dir, "paratera_2026-10-01_2026-10-31.csv"))
+
+    def test_rebuild_empty_archive_aborts_without_clearing(
+        self, main_env, capsys, monkeypatch
+    ):
+        import main
+
+        db = main.Database()
+        db.connect()
+        db.upsert_batch([{
+            "bill_start": "2026-08-01", "platform": "Paratera", "project": "vscode",
+            "model": "DeepSeek-V4-Flash", "type": "输入", "tokens": 1000,
+            "cost": 0.5, "source_file": "seed.csv",
+        }])
+        db.close()
+
+        with pytest.raises(SystemExit) as exc:
+            run_main(monkeypatch, "--rebuild", "--no-open")
+        assert exc.value.code == 2
+        assert "data/archive/ 中没有可导入的账单文件" in capsys.readouterr().err
+
+        db = main.Database()
+        db.connect()
+        assert len(db.get_all()) == 1  # 数据库未被清空
+        db.close()
+
+    def test_rebuild_rejects_conflicting_options(self, main_env, capsys, monkeypatch):
+        for args in (
+            ("--rebuild", "--report-only"),
+            ("--rebuild", "--dry-run"),
+            ("--rebuild", "--legacy"),
+            ("--rebuild", "--force"),
+            ("--rebuild", "--yes"),
+            ("--rebuild", "--delete-source"),
+            ("--rebuild", "some.csv"),
+        ):
+            with pytest.raises(SystemExit) as exc:
+                run_main(monkeypatch, *args)
+            assert exc.value.code == 2
+            capsys.readouterr()
+
+    def test_rebuild_no_report(self, main_env, capsys, monkeypatch):
+        (input_dir, archive_dir), factory, out_dir = main_env
+        factory(os.path.join(input_dir, "paratera_2026-08-01_2026-08-31.csv"),
+                [make_paratera_row()])
+        run_main(monkeypatch, "--no-open")
+        capsys.readouterr()
+        report_path = os.path.join(str(out_dir), "report.html")
+        if os.path.exists(report_path):
+            os.remove(report_path)
+
+        run_main(monkeypatch, "--rebuild", "--no-report")
+        out = capsys.readouterr().out
+        assert "[重建]" in out
+        assert "报告已生成" not in out
+        assert not os.path.exists(report_path)
+
+
 class TestExternalPath:
     """命令行指定 input/ 之外的路径: 默认复制归档保留原文件, --delete-source 删除"""
 

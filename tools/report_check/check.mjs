@@ -393,6 +393,17 @@ if (!darkRun.ROWS.length) {
   ok(String(darkEnv.getEl('btn-theme').textContent).includes('浅色'),
      '主题按钮文案切到"浅色" (点击可切回)', [`实际: ${darkEnv.getEl('btn-theme').textContent}`]);
 
+  // 主题配色单一来源: ECharts 主题由注入的 PALETTE 派生 (report.py THEMES 生成)
+  const darkTheme = darkEnv.themes.apiLedgerDark || {};
+  ok(['categoryAxis', 'valueAxis', 'logAxis'].every(k => darkTheme[k]
+        && darkTheme[k].axisLabel.color === darkRun.PALETTE.dark.muted
+        && darkTheme[k].splitLine.lineStyle.color === darkRun.PALETTE.dark.muted),
+     '暗色下线性/对数轴的轴文字与网格线同取 PALETTE.dark.muted',
+     ['categoryAxis', 'valueAxis', 'logAxis'].map(k =>
+       `${k}: ${JSON.stringify(darkTheme[k] && darkTheme[k].splitLine)}`));
+  ok(Object.keys(darkEnv.themes.apiLedgerLight || {}).join(',') === 'backgroundColor',
+     '浅色主题仍只覆盖画布底, 坐标轴等沿用 ECharts 默认配色');
+
   const dOpt = darkEnv.options['chart-price'];
   if (!dOpt) {
     ok(false, '暗色下均价曲线未渲染, 无法校验配色');

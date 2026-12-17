@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 命令行支持直接传入账单文件 / 目录路径（可多个），省略时仍扫描 `data/input/`
 - 新增 `--delete-source`：指定路径的账单导入成功后删除原位置文件；默认保留
 - 新增 `pixi run report`（`--report-only`）：仅根据现有数据库重新生成报告，不导入账单、不重建数据库
+- 「模型均价变化趋势」图纵轴支持线性 / 对数刻度切换（默认线性）
 
 ### Changed
 - 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走
@@ -35,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ### Fixed
 - 修复「每日模型用量变化趋势」图例悬停时其他模型柱条有时不灰显的问题，图例悬停联动现在始终生效
+- 修复暗色主题下「模型均价变化趋势」切换对数刻度时网格线回退为浅色默认色、与线性刻度不一致的问题
 
 ## [0.1.1] - 2026-12-12
 

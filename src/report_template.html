@@ -22,21 +22,13 @@
 </script>
 <style>
   :root {
-    /* 浅色主题 (默认) */
-    --primary: #1f538d; --accent: #1f538d; --secondary: #2fa572; --bg: #f4f6f9;
-    --card: #ffffff; --field: #ffffff; --border: #e3e6ea;
-    --text: #1a1a1a; --muted: #6b7280; --empty: #9ca3af;
-    --thead: #f9fafb; --hover: #eef1f4; --row-hover: #f8fafc;
-    --btn2-bg: #e5e7eb; --btn2-text: #374151;
+    /* 浅色主题 (默认); 色值由 report.py 的 THEMES 单一来源生成, 与图表配色同源 */
+    __THEME_CSS_LIGHT__
     color-scheme: light;
   }
-  /* 暗色主题: 头部脚本把选择写在 <html data-theme> 上; 图表配色见脚本里的 PALETTE */
+  /* 暗色主题: 头部脚本把选择写在 <html data-theme> 上; 配色同理由 report.py 生成 */
   :root[data-theme="dark"] {
-    --primary: #2f6ca8; --accent: #7fb3e0; --secondary: #3fbf8a; --bg: #12151b;
-    --card: #1b1f27; --field: #232a34; --border: #2c3340;
-    --text: #e5e7eb; --muted: #9ca3af; --empty: #7d8794;
-    --thead: #22262f; --hover: #2b323d; --row-hover: #212630;
-    --btn2-bg: #2c3340; --btn2-text: #d1d5db;
+    __THEME_CSS_DARK__
     color-scheme: dark;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -228,11 +220,12 @@
   __ECHARTS_TAG__
 
   <script>
-  // 数据与配色由 report.py 注入; 报告逻辑在 src/report.js (生成时替换下面那行占位符),
+  // 数据与配色 (PALETTE, 与 CSS 变量同源) 由 report.py 注入; 报告逻辑在 src/report.js (生成时替换下面那行占位符),
   // 模板里只留数据占位, 改图表/筛选不再和 HTML/CSS 混在一个 diff 里。
   const DATA = __DATA_JSON__;
   const CHART_COLORS = __CHART_COLORS__;
   const CHART_COLORS_DARK = __CHART_COLORS_DARK__;
+  const PALETTE = __PALETTE__;
 __REPORT_JS__
   </script>
 </body>

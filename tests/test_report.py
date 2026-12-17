@@ -194,6 +194,23 @@ class TestBuildHtml:
         assert len(set(CHART_COLORS_DARK)) == len(CHART_COLORS_DARK)
         assert not (set(CHART_COLORS_DARK) & set(CHART_COLORS))
 
+    def test_theme_colors_single_source(self, seeded_db):
+        """主题色单一来源: 模板 CSS 变量与注入的图表 PALETTE 都由 report.py 的 THEMES 生成"""
+        from report import THEMES, _chart_palettes
+        html = build_html(seeded_db)
+        assert "__THEME_CSS_LIGHT__" not in html
+        assert "__THEME_CSS_DARK__" not in html
+        assert "__PALETTE__" not in html
+        for theme in THEMES.values():
+            assert f"--card: {theme['card']};" in html
+            assert f"--muted: {theme['muted']};" in html
+        palettes = _chart_palettes()
+        for name, theme in THEMES.items():
+            assert palettes[name]["canvas"] == theme["card"]
+            assert palettes[name]["note"] == theme["muted"]
+            assert palettes[name]["border"] == theme["border"]
+        assert json.dumps(palettes, ensure_ascii=False) in html
+
 
 class TestExportReport:
     def test_export_writes_file(self, seeded_db, tmp_path):

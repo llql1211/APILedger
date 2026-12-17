@@ -26,4 +26,4 @@ Token 用量不再一律折算成 M + 3 位小数，改为按量级自适应单�
 
 ## 浅色 / 暗色主题
 
-默认跟随系统（`prefers-color-scheme`），右上角按钮可手动切换并记住选择（`localStorage`）。图表文字画在 canvas 里，浏览器/扩展的强制暗色反色不到，所以报告自带暗色配色（CSS 变量 + 注册给 ECharts 的主题）。
+默认跟随系统（`prefers-color-scheme`），右上角按钮可手动切换并记住选择（`localStorage`）。图表文字画在 canvas 里，浏览器/扩展的强制暗色反色不到，所以报告自带暗色配色。主题色的单一来源是 `report.py` 的 `THEMES`，生成报告时同时产出模板 CSS 变量与注入页面的图表 `PALETTE`；`report.js` 只负责把 `PALETTE` 映射成 ECharts 主题。浅色主题的坐标轴等沿用 ECharts 默认样式，暗色主题的轴线 / 刻度取 `border` token，轴文字与网格线取 `muted` token。

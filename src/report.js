@@ -7,7 +7,7 @@
  *   - 汇总卡片 / 趋势 / 模型对比 / 构成堆叠 / 每日用量 / 每日均价 图表
  *   - 筛选、明细表排序与翻页
  *
- * 依赖同一 script 块内先声明的 DATA / CHART_COLORS / CHART_COLORS_DARK 与 echarts。
+ * 依赖同一 script 块内先声明的 DATA / PALETTE 与 echarts (配色由 report.py 注入)。
  * 校验: `node --check src/report.js` 查语法, `pixi run check-report` 跑数据口径。
  */
 
@@ -16,42 +16,31 @@
 // ═══════════════════════════════════════════
 // 图表文字与图例由 ECharts 画在 canvas 像素里, 浏览器/扩展的"强制暗色"只反色 DOM, 反色不到
 // 画布 → 与其跟它对着干, 不如自带一套暗色配色。DOM 配色走 CSS 变量 (:root[data-theme="dark"]),
-// 图表配色走这里的 PALETTE, 坐标轴/图例/tooltip 等通用样式由 registerTheme 提供。
+// 图表配色走注入的 PALETTE: 两者色值都来自 report.py 的 THEMES 单一来源 (本文件不硬编码颜色),
+// 坐标轴/图例/tooltip 等通用样式由 registerTheme 从 PALETTE 派生。
 // 注意: 主题在 echarts.init 时绑定, 切换主题必须销毁实例重建 (见 toggleTheme)。
-const PALETTE = {
-  light: {
-    canvas: '#ffffff', series: CHART_COLORS,
-    cost: '#1f538d', tokens: '#2fa572', call: '#8e44ad',
-    bucket: { '缓存输入': '#16a085', '输入': '#1f538d', '输出': '#e8a838' },
-    warn: '#e8a838', note: '#6b7280', tipMuted: '#d1d5db',
-    label: 'inherit',          // 图内数值标注: 浅色沿用 ECharts 默认色, 观感不变
-  },
-  dark: {
-    canvas: '#1b1f27', series: CHART_COLORS_DARK,
-    cost: '#7fb3e0', tokens: '#3fbf8a', call: '#b07fd8',
-    bucket: { '缓存输入': '#2ec4a6', '输入': '#7fb3e0', '输出': '#f0b445' },
-    warn: '#f0b445', note: '#9ca3af', tipMuted: '#9ca3af',
-    label: '#e5e7eb',          // 暗色必须显式给浅色: 默认色是深灰, 压在深底上看不见
-  },
-};
 if (typeof echarts !== 'undefined' && echarts.registerTheme) {
-  // 浅色也显式给画布底 (与卡片同色, 观感不变): 画布透明时, 一旦 DOM 被外部工具暗化就会压住图内文字
+  // 浅色沿用 ECharts 默认坐标轴/图例/tooltip 配色 (保持原观感), 只显式给画布底
+  // (与卡片同色): 画布透明时, 一旦 DOM 被外部工具暗化就会压住图内文字
   echarts.registerTheme('apiLedgerLight', { backgroundColor: PALETTE.light.canvas });
+  const DARK_PALETTE = PALETTE.dark;
   const AXIS_DARK = {
-    axisLine: { lineStyle: { color: '#2c3340' } },
-    axisTick: { lineStyle: { color: '#2c3340' } },
-    axisLabel: { color: '#9ca3af' },
-    splitLine: { lineStyle: { color: '#2c3340' } },
-    nameTextStyle: { color: '#9ca3af' },
+    axisLine: { lineStyle: { color: DARK_PALETTE.border } },
+    axisTick: { lineStyle: { color: DARK_PALETTE.border } },
+    axisLabel: { color: DARK_PALETTE.muted },
+    // 网格线与坐标轴文字同色 (顶部/底部日期文字颜色), 线性轴与对数轴保持一致
+    splitLine: { lineStyle: { color: DARK_PALETTE.muted } },
+    nameTextStyle: { color: DARK_PALETTE.muted },
   };
   echarts.registerTheme('apiLedgerDark', {
-    backgroundColor: PALETTE.dark.canvas,
-    color: CHART_COLORS_DARK,          // 未显式指定颜色的系列兜底
-    categoryAxis: AXIS_DARK, valueAxis: AXIS_DARK,
-    legend: { textStyle: { color: '#e5e7eb' } },
+    backgroundColor: DARK_PALETTE.canvas,
+    color: DARK_PALETTE.series,        // 未显式指定颜色的系列兜底
+    // logAxis 与 valueAxis 分开注册: 否则对数轴回退到 ECharts 默认浅色主题 (白网格线)
+    categoryAxis: AXIS_DARK, valueAxis: AXIS_DARK, logAxis: AXIS_DARK,
+    legend: { textStyle: { color: DARK_PALETTE.text } },
     tooltip: {
-      backgroundColor: 'rgba(24,28,34,0.95)', borderColor: '#2c3340',
-      textStyle: { color: '#e5e7eb' },
+      backgroundColor: DARK_PALETTE.tooltipBg, borderColor: DARK_PALETTE.border,
+      textStyle: { color: DARK_PALETTE.text },
     },
   });
 }

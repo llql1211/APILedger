@@ -40,6 +40,82 @@ CHART_COLORS_DARK = [
     "#4dd18a", "#f5c542", "#9aa5b1", "#a8b8cc",
 ]
 
+# 主题配色单一来源: 模板的 CSS 变量与注入页面的图表 PALETTE 都从 THEMES 生成,
+# 避免 report_template.html / report.js 里各写一份同色值、改一处忘另一处。
+# CSS 变量名 = token 名 (不含 -- 前缀); 其余 token 供图表配色与 ECharts 主题派生使用。
+CSS_VAR_TOKENS = [
+    "primary", "accent", "secondary", "bg", "card", "field", "border",
+    "text", "muted", "empty", "thead", "hover", "row-hover",
+    "btn2-bg", "btn2-text",
+]
+
+THEMES = {
+    "light": {
+        "primary": "#1f538d", "accent": "#1f538d", "secondary": "#2fa572",
+        "bg": "#f4f6f9", "card": "#ffffff", "field": "#ffffff",
+        "border": "#e3e6ea", "text": "#1a1a1a", "muted": "#6b7280",
+        "empty": "#9ca3af", "thead": "#f9fafb", "hover": "#eef1f4",
+        "row-hover": "#f8fafc", "btn2-bg": "#e5e7eb", "btn2-text": "#374151",
+        "series": CHART_COLORS,
+        "call": "#8e44ad",
+        "bucket-cache": "#16a085",
+        "warn": "#e8a838",
+        "tip-muted": "#d1d5db",
+        "label": "inherit",     # 浅色图内数值标注沿用 ECharts 默认色
+    },
+    "dark": {
+        "primary": "#2f6ca8", "accent": "#7fb3e0", "secondary": "#3fbf8a",
+        "bg": "#12151b", "card": "#1b1f27", "field": "#232a34",
+        "border": "#2c3340", "text": "#e5e7eb", "muted": "#9ca3af",
+        "empty": "#7d8794", "thead": "#22262f", "hover": "#2b323d",
+        "row-hover": "#212630", "btn2-bg": "#2c3340", "btn2-text": "#d1d5db",
+        "series": CHART_COLORS_DARK,
+        "call": "#b07fd8",
+        "bucket-cache": "#2ec4a6",
+        "warn": "#f0b445",
+        "tip-muted": "#9ca3af",
+        "label": "#e5e7eb",     # 暗色图内数值标注显式用浅色
+        "tooltip-bg": "rgba(24,28,34,0.95)",
+    },
+}
+
+
+def _css_vars(theme: Dict[str, Any]) -> str:
+    """由主题 token 生成一组 CSS 自定义属性声明 (写入模板占位符)"""
+    return " ".join(f"--{k}: {theme[k]};" for k in CSS_VAR_TOKENS)
+
+
+def _chart_palette(theme: Dict[str, Any]) -> Dict[str, Any]:
+    """由主题 token 生成前端图表用的 PALETTE 条目 (与 CSS 变量同源)"""
+    palette: Dict[str, Any] = {
+        "canvas": theme["card"],
+        "series": theme["series"],
+        "cost": theme["accent"],
+        "tokens": theme["secondary"],
+        "call": theme["call"],
+        "bucket": {
+            "缓存输入": theme["bucket-cache"],
+            "输入": theme["accent"],
+            "输出": theme["warn"],
+        },
+        "warn": theme["warn"],
+        "note": theme["muted"],
+        "tipMuted": theme["tip-muted"],
+        "label": theme["label"],
+        # 供 ECharts 主题派生: 轴线/刻度取 border, 轴文字/网格线取 muted, 图例与 tooltip 文字取 text
+        "border": theme["border"],
+        "muted": theme["muted"],
+        "text": theme["text"],
+    }
+    if "tooltip-bg" in theme:
+        palette["tooltipBg"] = theme["tooltip-bg"]
+    return palette
+
+
+def _chart_palettes() -> Dict[str, Dict[str, Any]]:
+    """浅色/暗色两套图表配色 (注入模板的 const PALETTE)"""
+    return {name: _chart_palette(theme) for name, theme in THEMES.items()}
+
 
 # ═══════════════════════════════════════════════════
 # 数据提取
@@ -141,6 +217,9 @@ def build_html(db: Database) -> str:
     html = html.replace("__DATA_JSON__", json.dumps(data, ensure_ascii=False))
     html = html.replace("__CHART_COLORS__", json.dumps(CHART_COLORS, ensure_ascii=False))
     html = html.replace("__CHART_COLORS_DARK__", json.dumps(CHART_COLORS_DARK, ensure_ascii=False))
+    html = html.replace("__THEME_CSS_LIGHT__", _css_vars(THEMES["light"]))
+    html = html.replace("__THEME_CSS_DARK__", _css_vars(THEMES["dark"]))
+    html = html.replace("__PALETTE__", json.dumps(_chart_palettes(), ensure_ascii=False))
     html = html.replace("__ECHARTS_TAG__", echarts_tag)
     return html
 

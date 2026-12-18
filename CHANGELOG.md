@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [未发布]
 
 ### Added
+- 新增 Reverix 平台预设：使用日志的 `输入 tokens` 按账单费用与单价拆分为缓存输入 / 输入 / 输出，`gpt-6.3-astra` 映射为 `GPT-6.3-Astra`，支持识别原始导出 `usage-logs.xlsx`
+- 预设 `parse_row` 支持返回记录列表，一行账单可拆成多条标准记录（如 Reverix 的合并输入列按单价拆分类型）
 - 命令行支持直接传入账单文件 / 目录路径（可多个），省略时仍扫描 `data/input/`
 - 新增 `--delete-source`：指定路径的账单导入成功后删除原位置文件；默认保留
 - 新增 `pixi run report`（`--report-only`）：仅根据现有数据库重新生成报告，不导入账单、不重建数据库

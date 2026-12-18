@@ -444,19 +444,15 @@ def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
 
             entry[field] = val
 
-        # 2. 预设行级处理
-        row_result = _apply_preset_row(preset, row, entry)
-        if row_result is None:
-            continue  # 预设跳过此行
-        entry = row_result
+        # 2. 预设行级处理 (parse_row 可跳过、返回一条或返回多条记录)
+        for row_result in _apply_preset_row(preset, row, entry):
+            # 时间粒度统一为日期 (YYYY-MM-DD): 截断小时部分
+            # 按天聚合, 跨天记录归入 bill_start 那天
+            if row_result.get("bill_start"):
+                row_result["bill_start"] = str(row_result["bill_start"])[:10]
 
-        # 时间粒度统一为日期 (YYYY-MM-DD): 截断小时部分
-        # 按天聚合, 跨天记录归入 bill_start 那天
-        if entry.get("bill_start"):
-            entry["bill_start"] = str(entry["bill_start"])[:10]
-
-        entry["source_file"] = filename
-        parsed.append(entry)
+            row_result["source_file"] = filename
+            parsed.append(row_result)
 
     # ── 后处理: 清理中间字段、过滤空记录 ──
     _post_process(parsed)
@@ -520,10 +516,13 @@ def _apply_preset_row(preset: Any, raw_row: Dict[str, Any], entry: Dict[str, Any
     """
     预设行级处理 (按顺序):
     1. DEFAULTS 固定值填充
-    2. parse_row() 自定义解析 (如定义, 返回 None 则跳过此行)
+    2. parse_row() 自定义解析 (如定义, 返回 None 跳过, 返回 dict 得到一条记录,
+       返回 dict 列表则可把一行拆成多条记录)
     3. TYPE_MAP 类型翻译
     4. COMPUTED 计算字段
     5. MODEL_MAP 模型名归一化
+
+    返回处理后的记录列表 (过滤/跳过时为空列表)。
     """
     # 1. 固定值填充
     for field, value in getattr(preset, "DEFAULTS", {}).items():
@@ -535,31 +534,45 @@ def _apply_preset_row(preset: Any, raw_row: Dict[str, Any], entry: Dict[str, Any
     if callable(parse_row):
         result = parse_row(raw_row, entry)
         if result is None:
-            return None  # 跳过此行
-        entry = result
+            return []  # 跳过此行
+        items = result if isinstance(result, list) else [result]
+    else:
+        items = [entry]
 
-    # 计量单位: 预设可在 parse_row 中标记 call (按次), 其余一律按 token。
-    # 按次计费行的 cost 由 parse_row 自行算好, 不走下面的 COMPUTED
-    # (COMPUTED 的换算基于 tokens, 对按次计费不适用)。
-    entry["unit"] = normalize_unit(entry.get("unit"))
+    processed = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
 
-    # 3. 类型翻译
-    typ = entry.get("type", "")
-    tl = getattr(preset, "TYPE_MAP", {}).get(typ)
-    if tl:
-        entry["type"] = tl
+        # 一行拆多条时, 新构造的条目可能没带上固定值, 这里补齐
+        for field, value in getattr(preset, "DEFAULTS", {}).items():
+            if item.get(field, "") in ("", None):
+                item[field] = value
 
-    # 4. 计算字段 (仅 token 计量)
-    if entry["unit"] != UNIT_CALL:
-        apply_computed_fields(getattr(preset, "COMPUTED", {}), entry)
+        # 计量单位: 预设可在 parse_row 中标记 call (按次), 其余一律按 token。
+        # 按次计费行的 cost 由 parse_row 自行算好, 不走下面的 COMPUTED
+        # (COMPUTED 的换算基于 tokens, 对按次计费不适用)。
+        item["unit"] = normalize_unit(item.get("unit"))
 
-    # 5. 模型名归一化
-    raw_model = entry.get("model", "")
-    if raw_model:
-        model_map = get_model_map(preset)
-        entry["model"] = model_map.get(raw_model, raw_model)
+        # 3. 类型翻译
+        typ = item.get("type", "")
+        tl = getattr(preset, "TYPE_MAP", {}).get(typ)
+        if tl:
+            item["type"] = tl
 
-    return entry
+        # 4. 计算字段 (仅 token 计量)
+        if item["unit"] != UNIT_CALL:
+            apply_computed_fields(getattr(preset, "COMPUTED", {}), item)
+
+        # 5. 模型名归一化
+        raw_model = item.get("model", "")
+        if raw_model:
+            model_map = get_model_map(preset)
+            item["model"] = model_map.get(raw_model, raw_model)
+
+        processed.append(item)
+
+    return processed
 
 
 def _post_process(records: List[Dict[str, Any]]):

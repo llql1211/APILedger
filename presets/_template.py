@@ -109,7 +109,8 @@ MODEL_MAP = {
 #     raw_row     CSV 原始行 {原始列名: 值}
 #     mapped_row  已经按 COLUMN_MAPPING 提取并填好 DEFAULTS 的字段 dict
 #   返回:
-#     修改后的 mapped_row（继续处理）或 None（跳过这一行，不导入）
+#     修改后的 mapped_row（继续处理）、记录列表（一行拆成多条标准记录），
+#     或 None（跳过这一行，不导入）
 #
 # 它会在 DEFAULTS 之后、TYPE_MAP / COMPUTED / MODEL_MAP 之前执行。
 #

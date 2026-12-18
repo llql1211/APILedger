@@ -6,7 +6,7 @@ API 账单数据管理与可视化工具（命令行导入 + 自包含 HTML 报�
 
 1. **准备账单**：将 API 平台的账单文件放入 `data/input/`，或直接在命令行指定文件 / 目录路径
    - 支持已重命名的 `.csv` / `.xlsx`（`平台_YYYY-MM-DD_YYYY-MM-DD.csv`）
-   - 也支持平台后台直接下载的原始文件：Paratera 的 `明细账单_..._按扣费周期.csv`（实际可能是 xlsx）、DeepSeek 的 `usage_data_YYYY-MM-DD_YYYY-MM-DD.zip`、硅基流动的 `bills_..._<14位时间戳>_<14位时间戳>.csv`
+   - 也支持平台后台直接下载的原始文件：Paratera 的 `明细账单_..._按扣费周期.csv`（实际可能是 xlsx）、DeepSeek 的 `usage_data_YYYY-MM-DD_YYYY-MM-DD.zip`、硅基流动的 `bills_..._<14位时间戳>_<14位时间戳>.csv`、Reverix 的 `usage-logs.xlsx`
    - 原始文件由预设自动展开、选出正确的 CSV 并重命名，再进入正常导入流程
 2. **运行主程序**：`pixi run start`（等价于 `pixi run python src/main.py`）
    - 默认自动扫描并导入 `input/` 中的所有账单文件；也可以传入一个或多个文件 / 目录路径，如 `pixi run python src/main.py D:\Downloads\账单`
@@ -67,6 +67,7 @@ APILedger/
 ├── presets/                    # 平台导入预设 (每平台一个 .py 文件, 属于代码)
 │   ├── deepseek.py
 │   ├── paratera.py
+│   ├── reverix.py
 │   ├── siliconflow.py
 │   └── _template.py            # 预设模板
 ├── docs/                       # 使用与开发文档

@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 账单文件更新时，不再被引用的旧归档账单自动移入 `data/old/` 留档（同名旧文件已存在时追加序号），`data/archive/` 只保留当前有效账单
 - DeepSeek `deepseek-flash` 自 2026-12-14 起映射为 `DeepSeek-V4.1-Flash-1214`，12-13 及以前仍为 `DeepSeek-V4.1-Flash-1017`
 - 硅基流动 `deepseek-ai/DeepSeek-V4.1-Flash` 自 2026-12-18 起映射为 `DeepSeek-V4.1-Flash-1214`，12-17 及以前仍为 `DeepSeek-V4.1-Flash-1017`
+- 模型展示名大小写统一：硅基流动 `Hy-MT-7B` → `HY-MT-7B`，Paratera `Hy-4-Flash` → `HY-4-Flash`
 - 「模型 Token / 费用对比」与「模型 Token / 费用构成对比」图表高度随模型行数向下拉伸，并加大每行间距，默认高度作为最小高度
 
 ### Removed

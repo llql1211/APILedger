@@ -187,7 +187,7 @@ class TestPresetContract:
 
     def test_model_alias(self, siliconflow):
         """新版显式模型名映射成统一展示名, 与既有报表保持一致"""
-        assert siliconflow.MODEL_MAP["tencent/Hunyuan-MT-7B"] == "Hy-MT-7B"
+        assert siliconflow.MODEL_MAP["tencent/Hunyuan-MT-7B"] == "HY-MT-7B"
         assert siliconflow.MODEL_MAP["Kwai-Kolors/Kolors"] == "Kolors"
         assert siliconflow.MODEL_MAP["PaddlePaddle/PaddleOCR-VL-1.5"] == "PaddleOCR-VL-1.5"
         assert "deepseek-ai/DeepSeek-V4.1-Flash" not in siliconflow.MODEL_MAP

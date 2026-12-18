@@ -57,7 +57,7 @@ COMPUTED = {}
 MODEL_MAP = {
     "Kwai-Kolors/Kolors": "Kolors",
     "PaddlePaddle/PaddleOCR-VL-1.5": "PaddleOCR-VL-1.5",
-    "tencent/Hunyuan-MT-7B": "Hy-MT-7B",
+    "tencent/Hunyuan-MT-7B": "HY-MT-7B",
 }
 
 # 滚动别名的按日期映射: 同一个 model 名在不同时段指向不同快照。

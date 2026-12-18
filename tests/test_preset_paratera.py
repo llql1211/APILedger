@@ -93,6 +93,9 @@ class TestPresetContract:
     def test_desc_columns_cover_both_versions(self, paratera):
         assert paratera.DESC_COLUMNS == ("规格", "配置描述")
 
+    def test_model_map_hy4_flash(self, paratera):
+        assert paratera.MODEL_MAP["Hy4-Flash"] == "HY-4-Flash"
+
 
 class _PrepContext:
     """prepare_input 钩子的最小桩件"""

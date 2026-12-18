@@ -150,7 +150,7 @@ class TestReportOnly:
 
 
 class TestRebuild:
-    """--rebuild: 原地读 archive/ 重导, 不移动任何文件, 完成后打开报告"""
+    """--rebuild: 原地读 archive/ 重导, 成功文件原地保留, 失败文件退回 input/"""
 
     def test_rebuild_in_place_reads_archive(self, main_env, capsys, monkeypatch):
         import main
@@ -272,6 +272,37 @@ class TestRebuild:
         assert "报告已生成" not in out
         assert not os.path.exists(report_path)
 
+    def test_rebuild_failed_file_returns_to_input(
+        self, main_env, capsys, monkeypatch
+    ):
+        """归档账单导入失败时退回 input/, 已成功的归档文件继续原地保留"""
+        (input_dir, archive_dir), factory, _ = main_env
+        good = factory(
+            os.path.join(archive_dir, "paratera_2026-08-01_2026-08-31.csv"),
+            [make_paratera_row(desc="输入:1,000tokens", cost=0.5)],
+        )
+        bad = os.path.join(archive_dir, "unknown_2026-08-01_2026-08-31.csv")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("foo,bar\n1,2\n")
+
+        run_main(monkeypatch, "--rebuild", "--no-open")
+        out = capsys.readouterr().out
+        assert "[跳过] unknown_2026-08-01_2026-08-31.csv" in out
+        assert "退回待导入" in out
+        assert os.path.exists(good)
+        assert not os.path.exists(bad)
+        assert os.path.exists(
+            os.path.join(input_dir, "unknown_2026-08-01_2026-08-31.csv")
+        )
+
+        import main
+        db = main.Database()
+        db.connect()
+        rows = db.get_all()
+        db.close()
+        assert len(rows) == 1
+        assert rows[0]["platform"] == "Paratera"
+
 
 class TestExternalPath:
     """命令行指定 input/ 之外的路径: 默认复制归档保留原文件, --delete-source 删除"""
@@ -335,6 +366,57 @@ class TestExternalPath:
         assert not os.path.exists(src)
         assert os.path.exists(os.path.join(importer.RAW_DIR, raw_name))
         assert os.path.exists(os.path.join(archive_dir, canonical))
+
+    def test_external_failed_file_stays_and_no_archive_copy(
+        self, main_env, capsys, monkeypatch, tmp_path
+    ):
+        """指定路径导入失败: 原文件留在原处, 不生成 archive/raw 副本与暂存文件"""
+        import importer
+
+        (input_dir, archive_dir), factory, _ = main_env
+        raw_name = "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv"
+        src = str(tmp_path / "downloads" / raw_name)
+        os.makedirs(os.path.dirname(src))
+        factory(src, [make_paratera_row(bill_start="2026-11-06 23:00:00")])
+
+        def fail(filepath):
+            raise importer.NoPresetError("模拟解析失败")
+
+        monkeypatch.setattr(importer, "parse_records_from_file", fail)
+        run_main(monkeypatch, "--no-open", src)
+        out = capsys.readouterr().out
+        assert "无匹配预设" in out
+        assert "清理" in out
+        assert os.path.exists(src)
+        assert os.listdir(input_dir) == []
+        assert os.listdir(archive_dir) == []
+        assert os.listdir(importer.RAW_DIR) == []
+
+    def test_input_failed_file_stays_in_input(
+        self, main_env, capsys, monkeypatch
+    ):
+        """pixi run start: 原始导出准备后解析失败, 原始文件仍留在 input/"""
+        import importer
+
+        (input_dir, archive_dir), factory, _ = main_env
+        raw_name = "明细账单_2026-11-01_2026-11-07_1794021714455_按扣费周期.csv"
+        raw = factory(
+            os.path.join(input_dir, raw_name),
+            [make_paratera_row(bill_start="2026-11-06 23:00:00")],
+        )
+
+        def fail(filepath):
+            raise importer.NoPresetError("模拟解析失败")
+
+        monkeypatch.setattr(importer, "parse_records_from_file", fail)
+        run_main(monkeypatch, "--no-open")
+        out = capsys.readouterr().out
+        assert "无匹配预设" in out
+        assert "清理" in out
+        assert os.path.exists(raw)
+        assert os.listdir(input_dir) == [raw_name]
+        assert os.listdir(archive_dir) == []
+        assert os.listdir(importer.RAW_DIR) == []
 
     def test_external_directory_scanned(self, main_env, capsys, monkeypatch, tmp_path):
         (_, archive_dir), factory, _ = main_env

@@ -22,7 +22,8 @@ APILedger - API 账单管理工具 (命令行入口)
     --no-report    只导入, 不生成报告
     --report-only  只根据现有数据库重新生成报告 (不导入账单、不重建数据库)
     --rebuild      原地全量重建数据库: 清空数据库, 直接读取 data/archive/ 重导
-                   (不移动文件、不读 data/input/), 完成后生成报告并打开浏览器
+                   (成功文件原地保留; 失败文件退回 data/input/, 不读 input/)
+                   完成后生成报告并打开浏览器
     --no-open      生成报告但不弹出浏览器
 """
 
@@ -33,8 +34,11 @@ import webbrowser
 
 from db import Database
 from importer import (
+    archive_raw_sources,
     collect_input_files,
+    discard_prepared_input,
     discard_source_files,
+    move_failed_archive_to_input,
     prepare_input_files,
     process_single_file,
     process_single_file_replace,
@@ -127,7 +131,8 @@ def run_import_replace(
     导入成功后删除原位置文件。
     返回统计 dict。
     """
-    prepared = prepare_input_files(files, archive_raw=not dry_run, keep_source=True)
+    # 原始文件归档推迟到导入成功之后: 失败时 input/ 中的原文件保持原位不动
+    prepared = prepare_input_files(files, archive_raw=False, keep_source=True)
 
     if not prepared:
         print("没有待导入文件。")
@@ -151,10 +156,12 @@ def run_import_replace(
             for line in str(e).splitlines():
                 print(f"      {line.strip()}")
             print()
+            discard_prepared_input(item)
             stats["errors"] += 1
             continue
         except Exception as e:
             print(f"  [错误] {fname}: {e}\n")
+            discard_prepared_input(item)
             stats["errors"] += 1
             continue
 
@@ -165,6 +172,7 @@ def run_import_replace(
         stats["kept"] += res["kept"]
 
         if not dry_run:
+            archive_raw_sources(item, keep_source=True)
             print(f"  已写入 {res['written']} 条, 文件已归档\n")
             if delete_source:
                 discard_source_files(item.sources)
@@ -199,9 +207,9 @@ def run_rebuild(db: Database, replace_lower: bool = False) -> dict:
     """
     原地全量重建数据库: 清空现有记录, 直接读取 data/archive/ 中的账单重导。
 
-    不移动 / 不归档任何文件 (archive/ 内容保持原样), 也不读取 data/input/。
-    文件逐个走默认替换流程 (同一套删旧 + 写新事务); 单个文件失败只计入 errors,
-    继续处理其余文件。返回统计 dict。
+    成功文件原地保留在 archive/; 单个文件失败时把该文件退回 input/ 待处理,
+    并计入 errors, 继续处理其余文件。也不读取 data/input/ 中原本就有的文件。
+    文件逐个走默认替换流程 (同一套删旧 + 写新事务)。返回统计 dict。
     """
     files = scan_archive_files()
     if not files:
@@ -226,10 +234,12 @@ def run_rebuild(db: Database, replace_lower: bool = False) -> dict:
             for line in str(e).splitlines():
                 print(f"      {line.strip()}")
             print()
+            move_failed_archive_to_input(fpath)
             stats["errors"] += 1
             continue
         except Exception as e:
             print(f"  [错误] {fname}: {e}\n")
+            move_failed_archive_to_input(fpath)
             stats["errors"] += 1
             continue
 
@@ -261,7 +271,7 @@ def run_import_legacy(
     指定路径默认复制归档、保留原文件; delete_source=True 时导入成功后删除。
     返回统计 dict。
     """
-    prepared = prepare_input_files(files, archive_raw=not dry_run, keep_source=True)
+    prepared = prepare_input_files(files, archive_raw=False, keep_source=True)
 
     if not prepared:
         print("没有待导入文件。")
@@ -282,10 +292,12 @@ def run_import_legacy(
             for line in str(e).splitlines():
                 print(f"      {line.strip()}")
             print()
+            discard_prepared_input(item)
             stats["errors"] += 1
             continue
         except Exception as e:
             print(f"  [错误] {fname}: {e}\n")
+            discard_prepared_input(item)
             stats["errors"] += 1
             continue
 
@@ -327,6 +339,7 @@ def run_import_legacy(
                     to_write = list(res.get("_new_records", [])) + res.get("_merge_records", [])
                     if to_write:
                         db.upsert_batch(to_write)
+                    discard_prepared_input(item)
                     stats["new"] += n_new
                     stats["merge"] += n_merge
                     stats["same"] += n_same
@@ -343,6 +356,7 @@ def run_import_legacy(
                 db, fpath, res, force_overwrite_conflicts=True, keep_source=True
             )
 
+        archive_raw_sources(item, keep_source=True)
         print(f"  已写入 {written} 条, 文件已归档\n")
         if delete_source:
             discard_source_files(item.sources)
@@ -404,8 +418,8 @@ def main():
     parser.add_argument("--report-only", action="store_true",
                         help="只根据现有数据库重新生成报告 (不导入账单、不重建数据库)")
     parser.add_argument("--rebuild", action="store_true",
-                        help="原地全量重建数据库: 清空数据库后直接读取 data/archive/ "
-                             "重新导入 (不移动文件、不读 data/input/)")
+                         help="原地全量重建数据库: 清空数据库后直接读取 data/archive/ "
+                              "重新导入 (成功文件原地保留, 失败文件退回 data/input/)")
     parser.add_argument("--no-open", action="store_true", help="生成报告但不弹出浏览器")
     args = parser.parse_args()
 

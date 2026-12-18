@@ -10,7 +10,7 @@ version = "0.1.1"
 start = "python src/main.py"
 # 仅重建展示层: 按现有数据库重新生成报告, 不导入账单、不重建数据库
 report = "python src/main.py --report-only"
-# 原地全量重建: 清空数据库, 直接读 data/archive/ 重导, 不移动文件
+# 原地全量重建: 清空数据库, 直接读 data/archive/ 重导 (失败文件退回 input/)
 rebuild = "python src/main.py --rebuild"
 # 校验报告的图表 JS (数据口径 / tooltip / 空态); 需先生成 output/report.html
 check-report = "node tools/report_check/check.mjs"

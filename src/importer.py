@@ -367,6 +367,76 @@ def discard_source_files(sources: List[str]) -> None:
         print(f"  [删除原文件] {path}", flush=True)
 
 
+def archive_raw_sources(item: PreparedInput, keep_source: bool = False) -> None:
+    """
+    导入成功后归档被 prepare_input 展开的原始下载文件。
+
+    仅处理被展开的文件 (规范路径与来源路径不同): 原始文件在 input/ 内时移走,
+    在外部时按 keep_source 决定复制或移动; 未展开的普通账单不复制到 raw/。
+    """
+    prepared_abs = os.path.abspath(item.path)
+    for source in item.sources:
+        if os.path.abspath(source) == prepared_abs:
+            continue
+        if os.path.isfile(source):
+            _archive_raw_file(source, keep_source=keep_source)
+
+
+def discard_prepared_input(item: PreparedInput) -> None:
+    """
+    导入失败时删除 prepare_input 生成的暂存规范文件, 原始来源文件保持原位不动。
+    """
+    prepared_abs = os.path.abspath(item.path)
+    if prepared_abs in {os.path.abspath(source) for source in item.sources}:
+        return
+    if not is_in_input_dir(prepared_abs) or not os.path.isfile(prepared_abs):
+        return
+    try:
+        os.remove(prepared_abs)
+    except OSError:
+        return
+    print(
+        f"  [清理] {os.path.basename(prepared_abs)} (导入失败, 保留原始文件)",
+        flush=True,
+    )
+
+
+def move_failed_archive_to_input(filepath: str) -> Optional[str]:
+    """
+    重建时导入失败的归档文件退回 input/ 待修复 / 重新导入。
+
+    同名文件已存在时追加序号, 不覆盖 input/ 中已有文件。
+    返回退回后的路径; 源文件不存在或不在 archive/ 中时返回 None。
+    """
+    src = os.path.abspath(filepath)
+    archive_abs = os.path.abspath(ARCHIVE_DIR)
+    try:
+        in_archive = os.path.commonpath([src, archive_abs]) == archive_abs
+    except ValueError:
+        in_archive = False
+    if not in_archive or not os.path.isfile(src):
+        return None
+
+    os.makedirs(INPUT_DIR, exist_ok=True)
+    base = os.path.basename(src)
+    dest = os.path.join(INPUT_DIR, base)
+    if os.path.exists(dest):
+        stem, ext = os.path.splitext(base)
+        seq = 1
+        while True:
+            candidate = os.path.join(INPUT_DIR, f"{stem}.{seq}{ext}")
+            if not os.path.exists(candidate):
+                dest = candidate
+                break
+            seq += 1
+    shutil.move(src, dest)
+    print(
+        f"  [退回待导入] {base} -> input/{os.path.basename(dest)}",
+        flush=True,
+    )
+    return dest
+
+
 def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
     """
     读取 xlsx / csv 并解析为标准记录。

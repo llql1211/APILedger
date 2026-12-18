@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 新增「每日平台用量变化趋势」图，在「每日模型用量变化趋势」下方按平台展示每日 Token / 费用堆叠柱形趋势
 
 ### Changed
+- 导入失败时不再提前归档文件：`pixi run start` 中 `data/input/` 内的文件留在原处，指定路径的原文件保持原位且不产生归档副本；`--rebuild` 中导入失败的归档文件退回 `data/input/` 待处理
 - `pixi run rebuild` 改为原地全量重建：清空数据库后直接读取 `data/archive/` 重导，不再把归档文件搬回 `data/input/`、不再删除数据库文件（新增对应命令行参数 `--rebuild`）；完成后生成报告并自动打开浏览器；`data/archive/` 无账单时直接报错且不改动数据库
 - 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走
 - 账单文件更新时，不再被引用的旧归档账单自动移入 `data/old/` 留档（同名旧文件已存在时追加序号），`data/archive/` 只保留当前有效账单

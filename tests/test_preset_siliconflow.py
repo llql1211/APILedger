@@ -159,6 +159,23 @@ class TestParseRow:
         row = parse(siliconflow, make_row(), {"bill_start": ""})
         assert row["bill_start"] == ""
 
+    def test_deepseek_alias_1017_until_1217(self, siliconflow):
+        row = parse(
+            siliconflow,
+            make_row(model="deepseek-ai/DeepSeek-V4.1-Flash"),
+            {"bill_start": "2026-12-17 00:00:00"},
+        )
+        assert row["model"] == "DeepSeek-V4.1-Flash-1017"
+
+    def test_deepseek_alias_1214_from_1218(self, siliconflow):
+        """账单按自然日聚合, 12-18 起整日归 1214"""
+        row = parse(
+            siliconflow,
+            make_row(model="deepseek-ai/DeepSeek-V4.1-Flash"),
+            {"bill_start": "2026-12-18 00:00:00"},
+        )
+        assert row["model"] == "DeepSeek-V4.1-Flash-1214"
+
 
 class TestPresetContract:
     def test_match_headers(self, siliconflow):
@@ -173,7 +190,7 @@ class TestPresetContract:
         assert siliconflow.MODEL_MAP["tencent/Hunyuan-MT-7B"] == "Hy-MT-7B"
         assert siliconflow.MODEL_MAP["Kwai-Kolors/Kolors"] == "Kolors"
         assert siliconflow.MODEL_MAP["PaddlePaddle/PaddleOCR-VL-1.5"] == "PaddleOCR-VL-1.5"
-        assert siliconflow.MODEL_MAP["deepseek-ai/DeepSeek-V4.1-Flash"] == "DeepSeek-V4.1-Flash-1017"
+        assert "deepseek-ai/DeepSeek-V4.1-Flash" not in siliconflow.MODEL_MAP
 
     def test_detect_on_raw_and_canonical_filename(self, siliconflow):
         presets = load_all_presets()
@@ -317,6 +334,20 @@ class TestEndToEnd:
             ("dsh", "DeepSeek-V4.1-Flash-1017", 100),
             ("translate", "DeepSeek-V4.1-Flash-1017", 200),
         }
+
+    def test_deepseek_alias_1214_end_to_end(self, tmp_path):
+        """parse_row 按日期映射后, importer 的 MODEL_MAP 不再改写"""
+        from importer import parse_records_from_file
+
+        path = tmp_path / "siliconflow_2026-12-18_2026-12-31.csv"
+        pd.DataFrame([
+            make_row(model="deepseek-ai/DeepSeek-V4.1-Flash", usage="0.100000",
+                     when="2026-12-18 00:00:00"),
+        ], columns=HEADERS).to_csv(path, index=False, encoding="utf-8-sig")
+
+        records = parse_records_from_file(str(path))
+        assert len(records) == 1
+        assert records[0]["model"] == "DeepSeek-V4.1-Flash-1214"
 
     def test_minute_level_rows_collapse_to_daily(self, tmp_path):
         """同一天不同时刻的用量按日合并, 不保留小时/分钟粒度"""

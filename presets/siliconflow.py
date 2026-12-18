@@ -17,6 +17,8 @@
   - 本预设只处理新版导出结构; 旧版「计费项」单列结构不再支持。
   - 无 platform 列, 平台默认填 SiliconFlow。
   - 项目取「API Key 描述」括号前的名称 (如 dsh(pk-w***epnwar) → dsh), 与 DeepSeek 预设用 api_key_name 做项目的口径一致。
+  - 滚动别名 deepseek-ai/DeepSeek-V4.1-Flash 不同时段指向不同快照,
+    按账单日期映射 (见 MODEL_MAP_BY_DATE)。
   - 平台原始导出文件名形如
         bills_<id>_bet_<id>_20261101000000_20261130235959.csv
     文件名里的 yyyymmddHHMMSS 时间戳只取日期部分 (20261101 → 2026-11-01),
@@ -51,11 +53,23 @@ SKIP_TYPES = set()
 COMPUTED = {}
 
 # 新版账单直接给出实际模型名, 这里只做展示名归一, 与既有报表里的模型名保持一致。
+# 滚动别名 (不同时段指向不同快照) 见 MODEL_MAP_BY_DATE。
 MODEL_MAP = {
-    "deepseek-ai/DeepSeek-V4.1-Flash": "DeepSeek-V4.1-Flash-1017",
     "Kwai-Kolors/Kolors": "Kolors",
     "PaddlePaddle/PaddleOCR-VL-1.5": "PaddleOCR-VL-1.5",
     "tencent/Hunyuan-MT-7B": "Hy-MT-7B",
+}
+
+# 滚动别名的按日期映射: 同一个 model 名在不同时段指向不同快照。
+# 硅基流动侧 deepseek-ai/DeepSeek-V4.1-Flash 的切换时间:
+#   2026-12-17 及以前 → V4.1-Flash-1017
+#   2026-12-18 起 → V4.1-Flash-1214
+# history 的 until 含当日。
+MODEL_MAP_BY_DATE = {
+    "deepseek-ai/DeepSeek-V4.1-Flash": [
+        {"until": "2026-12-17", "name": "DeepSeek-V4.1-Flash-1017"},
+        {"until": "2099-12-31", "name": "DeepSeek-V4.1-Flash-1214"},
+    ],
 }
 
 # ── 解析用常量 ──────────────────────────────────────
@@ -108,6 +122,17 @@ def _project_name(value) -> str:
     """从「API Key 描述」取括号前的 key 名称; 无括号时原样返回。"""
     name = str(value or "").strip()
     return PROJECT_NAME_SPLIT_RE.split(name, maxsplit=1)[0].strip()
+
+
+def _model_for_date(model: str, bill_date: str) -> str:
+    """按账单日期解析滚动别名 (MODEL_MAP_BY_DATE), 无规则或无日期时原样返回。"""
+    rules = MODEL_MAP_BY_DATE.get(model)
+    if not rules or not bill_date:
+        return model
+    for rule in rules:
+        if bill_date <= rule["until"]:
+            return rule["name"]
+    return model
 
 
 def _classify_kind(kind: str):
@@ -178,6 +203,11 @@ def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     date = normalize_bill_date(mapped_row.get("bill_start"))
     if date:
         mapped_row["bill_start"] = date
+
+    # 滚动别名按账单日期映射 (需先归一化日期)。
+    mapped_row["model"] = _model_for_date(
+        mapped_row.get("model", ""), mapped_row.get("bill_start", "")
+    )
     return mapped_row
 
 

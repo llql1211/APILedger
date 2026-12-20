@@ -11,7 +11,7 @@
 | `platform` | TEXT | 平台名称 |
 | `project` | TEXT | 项目名 |
 | `model` | TEXT | 模型名称 |
-| `type` | TEXT | 计费类型 (输入/输出/缓存输入/网页搜索/网页抓取/OCR识别/图片生成) |
+| `type` | TEXT | 计费类型 (输入/输出/缓存输入/缓存写入/网页搜索/网页抓取/OCR识别/图片生成) |
 | `tokens` | INTEGER | 用量 (token 行: Tokens 数量; call 行: 调用次数) |
 | `cost` | REAL | 金额 |
 | `unit` | TEXT | 计量单位 (`token` / `call`)，默认 `token` |

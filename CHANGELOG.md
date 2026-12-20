@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [未发布]
 
 ### Added
+- 新增 Workbuddy 平台预设：积分账单按 1 积分 = 0.03 元换算费用，各类型按 0.02 : 1 : 4（缓存输入 : 输入 : 输出）参考单价比例缩放分摊费用并拆分为缓存输入 / 输入 / 输出 / 缓存写入；项目默认填 `dsh`，`deepseek-v4.1-flash` 映射为 `DeepSeek-V4.1-Flash-1214`，支持识别 `workbuddy_bill_<月份>_<时间戳>.csv` 并按数据日期重命名
 - 新增 Reverix 平台预设：使用日志的 `输入 tokens` 按账单费用与单价拆分为缓存输入 / 输入 / 输出，`gpt-6.3-astra` 映射为 `GPT-6.3-Astra`，支持识别原始导出 `usage-logs.xlsx`
 - 预设 `parse_row` 支持返回记录列表，一行账单可拆成多条标准记录（如 Reverix 的合并输入列按单价拆分类型）
 - 命令行支持直接传入账单文件 / 目录路径（可多个），省略时仍扫描 `data/input/`

@@ -4,7 +4,7 @@
  * 用途: 无需浏览器, 跑一遍 data/report.html 内嵌的图表脚本, 校验"数据口径 /
  *       tooltip 文案 / 空态"这类渲染出来看不出、只能靠肉眼的隐性问题。
  *       校验项全部是稳定不变量 (不写死布局数字):
- *         1. 八个图表容器都拿到了 ECharts option (脚本没崩、没改名)
+ *         1. 所有图表容器都拿到了 ECharts option (脚本没崩、没改名)
  *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里各图同主题
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
  *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"按次调用"曲线
@@ -50,7 +50,7 @@ const scriptBody = html.slice(scriptStart, html.lastIndexOf('</script>')).trim()
 
 const CHART_IDS = [
   'chart-trend', 'chart-model', 'chart-stack', 'chart-usage', 'chart-platform-usage', 'chart-price',
-  'chart-project', 'chart-call',
+  'chart-project', 'chart-call', 'chart-platform-bar',
 ];
 // 趋势图第三曲线名 (所有按次计费项合计; 分类明细在 tooltip), 与 src/report.js 保持一致
 const CALL_SERIES = '按次调用';
@@ -140,6 +140,17 @@ function projectTotals(rows) {
   const map = new Map();
   for (const r of rows) {
     const name = r.project || '(空)';
+    const g = map.get(name) || { tokens: 0, cost: 0 };
+    if (r.unit !== 'call') g.tokens += Number(r.tokens || 0);
+    g.cost += Number(r.cost || 0);
+    map.set(name, g);
+  }
+  return map;
+}
+function platformTotals(rows) {
+  const map = new Map();
+  for (const r of rows) {
+    const name = r.platform || '(空)';
     const g = map.get(name) || { tokens: 0, cost: 0 };
     if (r.unit !== 'call') g.tokens += Number(r.tokens || 0);
     g.cost += Number(r.cost || 0);
@@ -264,6 +275,31 @@ if (!ROWS.length) {
     }
     ok(pctBad.length === 0, '项目排序图各项目占比 = 该项目占总量百分比', pctBad);
   }
+
+  // ── 各平台 Token / 费用对比: 固定按 Token 降序, 百分比口径正确 ──
+  const platOpt = env.options['chart-platform-bar'];
+  const platExp = platformTotals(ROWS);
+  const platNames = [...platExp.entries()]
+    .filter(([, g]) => g.tokens > 0 || g.cost > 0).map(([n]) => n);
+  const platTop = [...((platOpt || {}).yAxis || {}).data || []].reverse();
+  ok(!!platOpt && platTop.length === platNames.length
+     && platNames.every(n => platTop.includes(n)),
+     '各平台对比图包含全部有数据的平台', [`实际: ${platTop.join(', ')}`]);
+  ok(descendingBy(platTop.map(n => platExp.get(n) || {}), 'tokens'),
+     '各平台对比图按 Token 降序排列', [platTop.join(' > ')]);
+  const platPctBad = [];
+  for (const s of (platOpt || {}).series || []) {
+    const key = s.name === 'Tokens' ? 'tokens' : s.name === '费用' ? 'cost' : null;
+    if (!key) continue;
+    const total = platNames.reduce((a, n) => a + platExp.get(n)[key], 0);
+    ((platOpt || {}).yAxis || {}).data.forEach((name, i) => {
+      const want = total ? platExp.get(name)[key] / total * 100 : 0;
+      if (Math.abs(Number(s.data[i] || 0) - want) > 0.01) {
+        platPctBad.push(`${name} ${s.name}: ${s.data[i]} / ${want.toFixed(2)}`);
+      }
+    });
+  }
+  ok(platPctBad.length === 0, '各平台对比图各平台占比 = 该平台占总量百分比', platPctBad);
 
   // ── 按次调用工具 费用 / 次数排序: 只统计按次计费行, 固定按费用降序 ──
   if (hasCallChart) {
@@ -602,7 +638,8 @@ const CASES = [
   { name: '筛选无结果', tail: 'filtered = []; renderCharts();',
     expect: { 'chart-price': '当前筛选无数据', 'chart-usage': '当前筛选无数据',
               'chart-platform-usage': '当前筛选无数据',
-              'chart-project': '当前筛选无数据', 'chart-call': '当前筛选无数据' } },
+              'chart-project': '当前筛选无数据', 'chart-call': '当前筛选无数据',
+              'chart-platform-bar': '当前筛选无数据' } },
   { name: '有记录但金额全为 0', tail: 'filtered = ROWS.map(r => ({ ...r, cost: 0 })); renderCharts();',
     expect: { 'chart-price': '当前筛选无可计算单价的记录' } },
   { name: '只有按次计费行', tail: 'filtered = ROWS.filter(r => r.unit === "call"); renderCharts();',

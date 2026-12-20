@@ -169,6 +169,17 @@ class TestBuildHtml:
         assert html.index('id="chart-call"') < html.index('id="chart-usage"')
         assert "function callToolGroups" in html
 
+    def test_platform_bar_chart_wired(self, seeded_db):
+        """各平台 Token / 费用对比图: 位于每日模型用量之前, 接入渲染流程"""
+        html = build_html(seeded_db)
+        assert 'id="chart-platform-bar"' in html
+        assert "function renderPlatformBar" in html
+        assert html.count("renderPlatformBar") >= 2      # 定义 + renderCharts
+        assert html.index('id="chart-platform-bar"') < html.index('id="chart-usage"')
+        assert html.index('id="chart-call"') < html.index('id="chart-platform-bar"')
+        assert "function platformGroups" in html
+        assert "projectGroups, callToolGroups, platformGroups" in html
+
     def test_avg_price_chart_wired_and_formats(self, seeded_db):
         """每日均价曲线: 接入渲染流程 (含 resize 重算), 图例平铺非翻页, 纵轴刻度去多余小数"""
         html = build_html(seeded_db)

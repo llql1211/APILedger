@@ -812,6 +812,32 @@ function renderStack() {
   }, true);
 }
 
+// 估算平铺图例 (legend.type='plain') 在给定容器宽度下会占几行。
+// ECharts 会按容器宽度自动换行, 行数估少了 → grid.bottom 不够 → 45° 日期标签被图例压住。
+// 用 canvas 量文字真实宽度 (模型名长短差异很大, 固定按 170px/项估会严重低估),
+// 逐项模拟换行; 图标+文字间隔按 34px、项间距按 legend.itemGap(10) 计。
+function legendRowCount(names, width, fontSize) {
+  const fs = fontSize || 11;
+  const available = Math.max(1, (width || 900) - 16);   // 留一点边距, 宁可多估一行
+  let ctx = null;
+  try {
+    const cv = document.createElement('canvas');
+    ctx = cv.getContext && cv.getContext('2d');
+    if (ctx) ctx.font = fs + 'px "Microsoft YaHei", "PingFang SC", sans-serif';
+  } catch (e) { ctx = null; }
+  const textWidth = name => ctx
+    ? ctx.measureText(String(name)).width
+    : String(name).length * fs * 0.8;
+  let rows = 1, used = 0;
+  for (const name of names) {
+    const iw = textWidth(name) + 34;
+    const add = used ? 10 + iw : iw;
+    if (used && used + add > available) { rows++; used = iw; }
+    else used += add;
+  }
+  return rows;
+}
+
 // ── 每日用量变化趋势: 按日 × 分组堆叠柱形图 (Token / 费用切换) ──
 // 堆叠顺序自下而上即 series 顺序 → Token 用量最多的分组在底层, 少的在上; 分组顺序固定
 // 按总 Token 排, 切费用不重排。按次计费行不参与。
@@ -846,8 +872,7 @@ function renderDailyUsage(elId, chartId, metricKey, groupsFn) {
     emphasis: { focus: 'series' },
   }));
   // 图例平铺成若干行 (不翻页), 行数随容器宽度变化 → 据此预留底部空间, 否则会压住日期标签
-  const legendRows = Math.ceil(groups.length /
-    Math.max(1, Math.floor((el.clientWidth || 900) / 170)));
+  const legendRows = legendRowCount(groups.map(g => g.label), el.clientWidth, 11);
   // Token 纵轴单位按「当日全部模型合计」的最大用量自适应, 与 tooltip 的 fmtTokens 同口径
   const dayTotals = dates.map(d => groups.reduce(
     (sum, g) => sum + ((g.daily.get(d) || {}).tokens || 0), 0));
@@ -875,8 +900,8 @@ function renderDailyUsage(elId, chartId, metricKey, groupsFn) {
     // 关闭该优化, 让 emphasis.focus='series' 的图例悬停灰显始终生效。
     hoverLayerThreshold: Infinity,
     // top 留出纵轴名称 (Tokens(K/M) / 费用(¥)) 的位置, 否则会被卡片标题压住;
-    // bottom 先给 45° 日期标签留够高度, 再加图例行高, 避免两者重叠
-    grid: { left: 70, right: 24, top: 46, bottom: 96 + legendRows * 22 },
+    // bottom 先给 45° 的 YYYY-MM-DD 日期标签留够高度 (≈90px), 再加图例行高与间隙, 避免两者重叠
+    grid: { left: 70, right: 24, top: 46, bottom: 96 + legendRows * 24 },
     xAxis: { type: 'category', data: dates, axisLabel: { rotate: 45, fontSize: 10 } },
     yAxis: {
       type: 'value', name: metric === 'cost' ? '费用(¥)' : tokAxis.name,
@@ -960,8 +985,7 @@ function renderAvgPrice() {
     return parts.length ? '<br><span style="color:' + P.tipMuted + ';">　' + parts.join(' · ') + '</span>' : '';
   };
   // 图例平铺成若干行 (不翻页), 行数随容器宽度变化 → 据此预留底部空间, 否则会压住日期标签
-  const legendRows = Math.ceil(lines.length /
-    Math.max(1, Math.floor((el.clientWidth || 900) / 170)));
+  const legendRows = legendRowCount(lines.map(l => l.name), el.clientWidth, 11);
 
   chart.setOption({
     tooltip: {
@@ -980,7 +1004,9 @@ function renderAvgPrice() {
     },
     // 图例平铺成多行; 文字色留给主题 (浅色深字 / 暗色浅字), 这里只管字号
     legend: { bottom: 0, type: 'plain', itemGap: 10, textStyle: { fontSize: 11 } },
-    grid: { left: 70, right: 30, top: 46, bottom: 52 + legendRows * 22 },
+    // bottom 必须先给 45° 的 YYYY-MM-DD 日期标签留够高度 (≈90px), 再加图例行高与间隙;
+    // 之前只留 52px, 斜标签会伸进图例区域造成重叠
+    grid: { left: 70, right: 30, top: 46, bottom: 96 + legendRows * 24 },
     xAxis: { type: 'category', data: dateList, axisLabel: { rotate: 45, fontSize: 10 } },
     // 纵轴刻度可在「线性 / 对数」间切换 (图上方 tab): 线性读数更准 (默认);
     // 对数对相对变化更敏感, 适合价格跨多个数量级时。

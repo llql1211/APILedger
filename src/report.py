@@ -159,6 +159,42 @@ def _load_project_map(path: str = "") -> Dict[str, str]:
 # 数据提取
 # ═══════════════════════════════════════════════════
 
+def _merge_source_files(*values: str) -> str:
+    """把多行的来源文件列合并成去重、保序的逗号列表"""
+    names = []
+    for value in values:
+        for name in str(value or "").split(","):
+            name = name.strip()
+            if name and name not in names:
+                names.append(name)
+    return ",".join(names)
+
+
+def _merge_report_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    合并映射后 key 相同的报告记录 (tokens / 费用累加, 来源文件去重合并)。
+
+    项目映射可能把多个原始项目归到同一个展示名, 映射后这些行在报告里
+    属于同一条明细, 必须重新聚合, 否则历史记录明细表和记录数会出现重复行。
+    """
+    merged: Dict[tuple, Dict[str, Any]] = {}
+    for record in records:
+        key = (
+            record["bill_start"], record["platform"], record["project"],
+            record["model"], record["type"], record["unit"],
+        )
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = dict(record)
+            continue
+        existing["tokens"] += record["tokens"]
+        existing["cost"] += record["cost"]
+        existing["source_file"] = _merge_source_files(
+            existing["source_file"], record["source_file"]
+        )
+    return list(merged.values())
+
+
 def _build_report_data(db: Database) -> Dict[str, Any]:
     """
     从数据库提取报告所需的全部数据。
@@ -169,26 +205,6 @@ def _build_report_data(db: Database) -> Dict[str, Any]:
     """
     records = db.get_all(order_by="date DESC")
     project_map = _load_project_map()
-
-    summary = {
-        "record_count": len(records),
-        # 总 Tokens 只统计 token 计量行; 按次计费行存的是次数, 不混入
-        "total_tokens": sum(
-            int(r.get("tokens", 0) or 0)
-            for r in records if normalize_unit(r.get("unit")) != UNIT_CALL
-        ),
-        "total_cost": round(sum(float(r.get("cost", 0.0) or 0.0) for r in records), 2),
-        "model_count": len(set(
-            r.get("model", "") for r in records
-            if r.get("model") and normalize_unit(r.get("unit")) != UNIT_CALL
-        )),
-        "platform_count": len(set(r.get("platform", "") for r in records if r.get("platform"))),
-    }
-    if records:
-        summary["date_min"] = str(records[-1].get("date", ""))[:10]
-        summary["date_max"] = str(records[0].get("date", ""))[:10]
-    else:
-        summary["date_min"] = summary["date_max"] = ""
 
     raw_records = []
     mapped_count = 0
@@ -208,6 +224,30 @@ def _build_report_data(db: Database) -> Dict[str, Any]:
             "unit": normalize_unit(r.get("unit")),
             "source_file": r.get("source_file", ""),
         })
+
+    # 映射后重新聚合: 多个原始项目映射到同一展示名时, 同 key 行合并为一条
+    raw_records = _merge_report_records(raw_records)
+
+    summary = {
+        "record_count": len(raw_records),
+        # 总 Tokens 只统计 token 计量行; 按次计费行存的是次数, 不混入
+        "total_tokens": sum(
+            int(r.get("tokens", 0) or 0)
+            for r in raw_records if normalize_unit(r.get("unit")) != UNIT_CALL
+        ),
+        "total_cost": round(sum(float(r.get("cost", 0.0) or 0.0) for r in raw_records), 2),
+        "model_count": len(set(
+            r.get("model", "") for r in raw_records
+            if r.get("model") and normalize_unit(r.get("unit")) != UNIT_CALL
+        )),
+        "platform_count": len(set(r.get("platform", "") for r in raw_records if r.get("platform"))),
+    }
+    dates = [str(r.get("bill_start", ""))[:10] for r in raw_records]
+    if dates:
+        summary["date_min"] = min(dates)
+        summary["date_max"] = max(dates)
+    else:
+        summary["date_min"] = summary["date_max"] = ""
 
     if project_map:
         print(

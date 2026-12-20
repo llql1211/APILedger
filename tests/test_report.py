@@ -275,6 +275,36 @@ class TestProjectMap:
         # 原始项目名不丢失在明细中: 两个项目合并为同一条映射后的展示名
         assert len(data["records"]) == 2
 
+    def test_project_map_merges_rows_with_same_key(self, seeded_db, tmp_path, monkeypatch):
+        """多个原始项目映射到同一展示名后, 同 key 行应合并为一条明细"""
+        import report as report_module
+
+        seeded_db.upsert_batch([
+            {"bill_start": "2026-08-01", "platform": "Paratera", "project": "other",
+             "model": "GLM-5", "type": "输入", "tokens": 500,
+             "cost": 2.0, "source_file": "c.csv"},
+        ])
+        map_path = tmp_path / "project_map.json"
+        map_path.write_text(
+            json.dumps({"vscode": "dev", "other": "dev", "prod": "dev"},
+                       ensure_ascii=False),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(report_module, "PROJECT_MAP_PATH", str(map_path))
+
+        data = json.loads(_extract_data(build_html(seeded_db)))
+        paratera = [r for r in data["records"] if r["platform"] == "Paratera"]
+        assert len(paratera) == 1
+        row = paratera[0]
+        assert row["project"] == "dev"
+        assert row["tokens"] == 1500
+        assert row["cost"] == pytest.approx(58.73289999999 + 2.0)
+        assert set(row["source_file"].split(",")) == {"a.csv", "c.csv"}
+        # 记录数按合并后的报告明细统计, 费用 / Tokens 汇总不变
+        assert data["summary"]["record_count"] == 2
+        assert data["summary"]["total_tokens"] == 3500
+        assert data["summary"]["total_cost"] == pytest.approx(60.14 + 2.0)
+
     def test_project_map_missing_file_is_noop(self, seeded_db):
         data = json.loads(_extract_data(build_html(seeded_db)))
         assert {r["project"] for r in data["records"]} == {"vscode", "prod"}

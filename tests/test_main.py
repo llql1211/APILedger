@@ -14,11 +14,17 @@ from db import Database
 def main_env(tmp_path, import_env, monkeypatch, paratera_xlsx_factory):
     """将 main 的 Database、报告输出目录都指向临时环境"""
     import main
+    from credit_db import CreditDatabase
 
     db_path = tmp_path / "main.db"
     monkeypatch.setattr(main, "Database", lambda: Database(str(db_path)))
+    credit_path = tmp_path / "credit.db"
+    monkeypatch.setattr(
+        main, "CreditDatabase", lambda: CreditDatabase(str(credit_path))
+    )
     out_dir = tmp_path / "data"
     monkeypatch.setattr(report, "DATA_DIR", str(out_dir))
+    monkeypatch.setattr(report, "CREDIT_DB_PATH", str(credit_path))
     return import_env, paratera_xlsx_factory, out_dir
 
 
@@ -147,6 +153,70 @@ class TestReportOnly:
         html = open(os.path.join(str(out_dir), "report.html"), encoding="utf-8").read()
         assert "GLM-5" in html
         assert "Paratera" in html
+
+
+class TestWorkbuddyCreditsSwitch:
+    def _write_wb(self, tmp_path, name, rows):
+        import pandas as pd
+        path = tmp_path / name
+        headers = [
+            "时间", "模型", "缓存输入", "输入", "输出", "缓存写入token数", "积分消耗", "等价账单",
+        ]
+        pd.DataFrame(rows, columns=headers).to_csv(
+            path, index=False, encoding="utf-8-sig"
+        )
+        return str(path)
+
+    def _report_data(self, out_dir):
+        import json
+        html = open(os.path.join(str(out_dir), "report.html"), encoding="utf-8").read()
+        marker = "const DATA = "
+        start = html.index(marker) + len(marker)
+        end = html.index(";\n  const CHART_COLORS")
+        return json.loads(html[start:end])
+
+    def test_default_off_no_credit_data(self, main_env, tmp_path, monkeypatch):
+        (input_dir, _), factory, out_dir = main_env
+        wb = self._write_wb(tmp_path, "workbuddy_2026-12-20_2026-12-20.csv", [{
+            "时间": "2026-12-20T10:00", "模型": "hy4flash",
+            "缓存输入": "1000", "输入": "0",
+            "输出": "0", "缓存写入token数": "0",
+            "积分消耗": "2.5", "等价账单": "0.01",
+        }])
+        os.replace(wb, os.path.join(input_dir, os.path.basename(wb)))
+        run_main(monkeypatch, "--no-open")
+        data = self._report_data(out_dir)
+        assert data["workbuddyCredits"] == {"enabled": False, "records": []}
+        assert all("credits" not in r for r in data["records"])
+
+    def test_flag_on_injects_credits(self, main_env, tmp_path, monkeypatch):
+        (input_dir, _), factory, out_dir = main_env
+        wb = self._write_wb(tmp_path, "workbuddy_2026-12-20_2026-12-20.csv", [{
+            "时间": "2026-12-20T10:00", "模型": "hy4flash",
+            "缓存输入": "1000", "输入": "0",
+            "输出": "0", "缓存写入token数": "0",
+            "积分消耗": "2.5", "等价账单": "0.01",
+        }])
+        os.replace(wb, os.path.join(input_dir, os.path.basename(wb)))
+        run_main(monkeypatch, "--no-open", "--show-workbuddy-credits")
+        data = self._report_data(out_dir)
+        wc = data["workbuddyCredits"]
+        assert wc["enabled"] is True
+        assert len(wc["records"]) == 1
+        assert wc["records"][0]["date"] == "2026-12-20"
+        assert wc["records"][0]["model"] == "HY-4-Flash"
+        assert wc["records"][0]["credits"] == pytest.approx(2.5)
+        # DATA.records 仍只有 token 行, 不含积分字段
+        assert all("credits" not in r for r in data["records"])
+        assert all(r["platform"] == "Workbuddy" for r in data["records"])
+
+    def test_pixi_tasks_enable_credits_by_default(self):
+        import main
+        root = os.path.dirname(os.path.dirname(os.path.abspath(main.__file__)))
+        text = open(os.path.join(root, "pixi.toml"), encoding="utf-8").read()
+        for task in ("start", "report", "rebuild"):
+            line = next(l for l in text.splitlines() if l.startswith(task + " ="))
+            assert "--show-workbuddy-credits" in line
 
 
 class TestRebuild:

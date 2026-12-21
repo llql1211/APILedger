@@ -25,14 +25,18 @@ APILedger - API 账单管理工具 (命令行入口)
                    (成功文件原地保留; 失败文件退回 data/input/, 不读 input/)
                    完成后生成报告并打开浏览器
     --no-open      生成报告但不弹出浏览器
+    --show-workbuddy-credits  报告中显示 WorkBuddy 积分相关图表 (默认关闭;
+                   本机 pixi.toml 的 start / report / rebuild 任务默认带上该参数)
 """
 
 import argparse
 import os
 import sys
 import webbrowser
+from typing import Optional
 
 from db import Database
+from credit_db import CreditDatabase
 from importer import (
     archive_raw_sources,
     collect_input_files,
@@ -47,6 +51,7 @@ from importer import (
     NoPresetError,
 )
 from report import export_report
+from paths import CREDIT_DB_PATH
 
 
 # ═══════════════════════════════════════════════════
@@ -121,6 +126,7 @@ def run_import_replace(
     dry_run: bool = False,
     replace_lower: bool = False,
     delete_source: bool = False,
+    credit_db: Optional[CreditDatabase] = None,
 ) -> dict:
     """
     按"新账单替换旧账单"方式导入给定文件列表。
@@ -137,12 +143,12 @@ def run_import_replace(
     if not prepared:
         print("没有待导入文件。")
         return {"files": 0, "records": 0, "written": 0, "replaced": 0,
-                "merged": 0, "kept": 0, "errors": 0}
+                "merged": 0, "kept": 0, "credits": 0, "errors": 0}
 
     print(f"发现 {len(prepared)} 个待导入文件 (同平台日期重叠的旧账单将被替换/合并)\n")
 
     stats = {"files": len(prepared), "records": 0, "written": 0, "replaced": 0,
-             "merged": 0, "kept": 0, "errors": 0}
+             "merged": 0, "kept": 0, "credits": 0, "errors": 0}
 
     for item in prepared:
         fname = os.path.basename(item.path)
@@ -150,6 +156,7 @@ def run_import_replace(
             res = process_single_file_replace(
                 db, item.path, dry_run=dry_run,
                 replace_lower=replace_lower, keep_source=True,
+                credit_db=credit_db,
             )
         except NoPresetError as e:
             print(f"\n  [跳过] {fname}: 无匹配预设")
@@ -170,6 +177,7 @@ def run_import_replace(
         stats["replaced"] += len(res["replaced"])
         stats["merged"] += len(res["merged"])
         stats["kept"] += res["kept"]
+        stats["credits"] += res.get("credits", 0)
 
         if not dry_run:
             archive_raw_sources(item, keep_source=True)
@@ -193,6 +201,8 @@ def _print_import_summary(stats: dict, dry_run: bool) -> None:
         parts.append(f"合并部分重叠旧账单 {stats['merged']} 个")
     if stats["kept"] > 0:
         parts.append(f"保留旧值 {stats['kept']} 条")
+    if stats.get("credits", 0) > 0:
+        parts.append(f"积分 {stats['credits']} 条")
     if stats["errors"] > 0:
         parts.append(f"{stats['errors']} 个文件出错")
     suffix = " (dry-run, 未写入未归档)" if dry_run else ""
@@ -203,13 +213,16 @@ def _print_import_summary(stats: dict, dry_run: bool) -> None:
 # 全量重建 (原地读 archive/, 不搬文件)
 # ═══════════════════════════════════════════════════
 
-def run_rebuild(db: Database, replace_lower: bool = False) -> dict:
+def run_rebuild(db: Database, replace_lower: bool = False,
+                credit_db: CreditDatabase = None) -> dict:
     """
     原地全量重建数据库: 清空现有记录, 直接读取 data/archive/ 中的账单重导。
 
     成功文件原地保留在 archive/; 单个文件失败时把该文件退回 input/ 待处理,
     并计入 errors, 继续处理其余文件。也不读取 data/input/ 中原本就有的文件。
     文件逐个走默认替换流程 (同一套删旧 + 写新事务)。返回统计 dict。
+
+    积分库 (data/workbuddy_credit.db) 与主库同步清空、从 archive/ 重导。
     """
     files = scan_archive_files()
     if not files:
@@ -218,16 +231,18 @@ def run_rebuild(db: Database, replace_lower: bool = False) -> dict:
         )
 
     db.clear()
+    if credit_db is not None:
+        credit_db.clear()
     print(f"[重建] 清空数据库, 从 data/archive/ 重新导入 {len(files)} 个文件\n")
 
     stats = {"files": len(files), "records": 0, "written": 0, "replaced": 0,
-             "merged": 0, "kept": 0, "errors": 0}
+             "merged": 0, "kept": 0, "credits": 0, "errors": 0}
     for fpath in files:
         fname = os.path.basename(fpath)
         try:
             res = process_single_file_replace(
                 db, fpath, replace_lower=replace_lower, keep_source=True,
-                manage_files=False,
+                manage_files=False, credit_db=credit_db,
             )
         except NoPresetError as e:
             print(f"\n  [跳过] {fname}: 无匹配预设")
@@ -248,6 +263,7 @@ def run_rebuild(db: Database, replace_lower: bool = False) -> dict:
         stats["replaced"] += len(res["replaced"])
         stats["merged"] += len(res["merged"])
         stats["kept"] += res["kept"]
+        stats["credits"] += res.get("credits", 0)
 
     _print_import_summary(stats, False)
     return stats
@@ -263,6 +279,7 @@ def run_import_legacy(
     mode: str = "ask",
     dry_run: bool = False,
     delete_source: bool = False,
+    credit_db: CreditDatabase = None,
 ) -> dict:
     """
     按旧冲突裁决流程导入给定文件列表。
@@ -286,7 +303,9 @@ def run_import_legacy(
         fpath = item.path
         fname = os.path.basename(fpath)
         try:
-            res = process_single_file(db, fpath, keep_source=True)
+            res = process_single_file(
+                db, fpath, keep_source=True, credit_db=credit_db
+            )
         except NoPresetError as e:
             print(f"\n  [跳过] {fname}: 无匹配预设")
             for line in str(e).splitlines():
@@ -324,13 +343,13 @@ def run_import_legacy(
                 print(f"  --force 模式: 覆盖 {n_conflicts} 条冲突")
                 written = commit_import(
                     db, fpath, res, force_overwrite_conflicts=True,
-                    keep_source=True,
+                    keep_source=True, credit_db=credit_db,
                 )
             elif mode == "skip":
                 print(f"  跳过 {n_conflicts} 条冲突 (仅写入新增)")
                 written = commit_import(
                     db, fpath, res, force_overwrite_conflicts=False,
-                    keep_source=True,
+                    keep_source=True, credit_db=credit_db,
                 )
             else:
                 overwrite, aborted = ask_conflicts(conflicts, fname)
@@ -349,11 +368,12 @@ def run_import_legacy(
                     db, fpath, res,
                     force_overwrite_conflicts=False,
                     overwrite_rows=overwrite,
-                    keep_source=True,
+                    keep_source=True, credit_db=credit_db,
                 )
         else:
             written = commit_import(
-                db, fpath, res, force_overwrite_conflicts=True, keep_source=True
+                db, fpath, res, force_overwrite_conflicts=True,
+                keep_source=True, credit_db=credit_db,
             )
 
         archive_raw_sources(item, keep_source=True)
@@ -421,6 +441,11 @@ def main():
                          help="原地全量重建数据库: 清空数据库后直接读取 data/archive/ "
                               "重新导入 (成功文件原地保留, 失败文件退回 data/input/)")
     parser.add_argument("--no-open", action="store_true", help="生成报告但不弹出浏览器")
+    parser.add_argument(
+        "--show-workbuddy-credits", action="store_true",
+        help="报告中显示 WorkBuddy 积分相关图表 (默认关闭; "
+             "pixi.toml 的 start / report / rebuild 任务默认带上)",
+    )
     args = parser.parse_args()
 
     if args.force and args.yes:
@@ -456,21 +481,29 @@ def main():
 
     db = Database()
     db.connect()
+    credit_db = CreditDatabase()
+    credit_db.connect()
     try:
         if args.rebuild:
             try:
-                run_rebuild(db, replace_lower=args.replace_lower)
+                run_rebuild(db, replace_lower=args.replace_lower,
+                            credit_db=credit_db)
             except FileNotFoundError as e:
                 parser.error(str(e))
             if not args.no_report:
-                path = export_report(db)
+                path = export_report(
+                    db,
+                    show_workbuddy_credits=args.show_workbuddy_credits,
+                )
                 print(f"\n报告已生成: {path}")
                 if not args.no_open:
                     open_in_browser(path)
             return
 
         if args.report_only:
-            path = export_report(db)
+            path = export_report(
+                db, show_workbuddy_credits=args.show_workbuddy_credits
+            )
             print(f"\n报告已生成: {path}")
             if not args.no_open:
                 open_in_browser(path)
@@ -486,21 +519,26 @@ def main():
             if args.replace_lower:
                 print("提示: --replace-lower 仅在默认替换流程生效, 本次已忽略")
             run_import_legacy(db, files, mode=mode, dry_run=args.dry_run,
-                              delete_source=args.delete_source)
+                              delete_source=args.delete_source,
+                              credit_db=credit_db)
         else:
             if args.force or args.yes:
                 print("提示: --force / --yes 仅在 --legacy 下生效, 本次已忽略"
                       " (默认流程为替换/合并重叠旧账单)")
             run_import_replace(db, files, dry_run=args.dry_run,
                                replace_lower=args.replace_lower,
-                               delete_source=args.delete_source)
+                               delete_source=args.delete_source,
+                               credit_db=credit_db)
 
         if not args.dry_run and not args.no_report:
-            path = export_report(db)
+            path = export_report(
+                db, show_workbuddy_credits=args.show_workbuddy_credits
+            )
             print(f"\n报告已生成: {path}")
             if not args.no_open:
                 open_in_browser(path)
     finally:
+        credit_db.close()
         db.close()
 
 

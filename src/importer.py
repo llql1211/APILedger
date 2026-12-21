@@ -26,6 +26,7 @@ from presets import (
     get_preset_name,
     get_model_map,
 )
+from credit_db import CreditDatabase
 
 
 SUPPORTED_EXTENSIONS = (".xlsx", ".csv", ".zip")
@@ -439,8 +440,8 @@ def move_failed_archive_to_input(filepath: str) -> Optional[str]:
 
 def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
     """
-    读取 xlsx / csv 并解析为标准记录。
-    不涉及数据库写入, 纯解析。
+    读取 xlsx / csv 并解析为标准记录 (token / 按次调用)。
+    不涉及数据库写入, 纯解析; 积分记录不进 api_records, 见 parse_credit_records_from_file。
 
     zip 必须先由预设 prepare_input 展开; 未展开的压缩包直接拒绝。
     匹配流程:
@@ -486,6 +487,34 @@ def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
         print(f"     忽略列: {ignored_cols}", flush=True)
     print(f"     数据行数: {len(records)}", flush=True)
 
+    parsed = _parse_token_records(filename, records, preset, col_map)
+
+    # ── 文件内聚合: 同 key (date, platform, project, model, type) 求和 ──
+    before = len(parsed)
+    parsed = _merge_by_key(parsed)
+    merged = before - len(parsed)
+    if merged:
+        print(f"     合并: {merged} 条同 key 记录", flush=True)
+
+    # 终端提示: 显示处理完成
+    models_set = set(r["model"] for r in parsed if r["model"] and r.get("unit") != UNIT_CALL)
+    types_set = set(r["type"] for r in parsed if r["type"])
+    platforms_set = set(r["platform"] for r in parsed if r["platform"])
+    total_tokens = sum(r["tokens"] for r in parsed if r.get("unit") != UNIT_CALL)
+    total_calls = sum(r["tokens"] for r in parsed if r.get("unit") == UNIT_CALL)
+    total_cost = sum(r["cost"] for r in parsed)
+    print(f"     完成: {len(parsed)} 条 -> 平台 {len(platforms_set)} 个, 模型 {len(models_set)} 个, 类型 {len(types_set)} 个", flush=True)
+    if total_calls:
+        print(f"     tokens: {total_tokens:,}, 按次调用: {total_calls:,} 次, 金额: {total_cost:.2f}", flush=True)
+    else:
+        print(f"     tokens: {total_tokens:,}, 金额: {total_cost:.2f}", flush=True)
+
+    return parsed
+
+
+def _parse_token_records(filename: str, records: List[Dict[str, Any]], preset: Any,
+                         col_map: Dict[str, str]) -> List[Dict[str, Any]]:
+    """按预设把原始行解析为 token / 按次调用标准记录 (含 parse_row 拆行)。"""
     parsed: List[Dict[str, Any]] = []
     for row in records:
         entry: Dict[str, Any] = {}
@@ -524,30 +553,68 @@ def parse_records_from_file(filepath: str) -> List[Dict[str, Any]]:
             row_result["source_file"] = filename
             parsed.append(row_result)
 
-    # ── 后处理: 清理中间字段、过滤空记录 ──
     _post_process(parsed)
-
-    # ── 文件内聚合: 同 key (date, platform, project, model, type) 求和 ──
-    before = len(parsed)
-    parsed = _merge_by_key(parsed)
-    merged = before - len(parsed)
-    if merged:
-        print(f"     合并: {merged} 条同 key 记录", flush=True)
-
-    # 终端提示: 显示处理完成
-    models_set = set(r["model"] for r in parsed if r["model"] and r.get("unit") != UNIT_CALL)
-    types_set = set(r["type"] for r in parsed if r["type"])
-    platforms_set = set(r["platform"] for r in parsed if r["platform"])
-    total_tokens = sum(r["tokens"] for r in parsed if r.get("unit") != UNIT_CALL)
-    total_calls = sum(r["tokens"] for r in parsed if r.get("unit") == UNIT_CALL)
-    total_cost = sum(r["cost"] for r in parsed)
-    print(f"     完成: {len(parsed)} 条 -> 平台 {len(platforms_set)} 个, 模型 {len(models_set)} 个, 类型 {len(types_set)} 个", flush=True)
-    if total_calls:
-        print(f"     tokens: {total_tokens:,}, 按次调用: {total_calls:,} 次, 金额: {total_cost:.2f}", flush=True)
-    else:
-        print(f"     tokens: {total_tokens:,}, 金额: {total_cost:.2f}", flush=True)
-
     return parsed
+
+
+def parse_credit_records_from_file(filepath: str) -> List[Dict[str, Any]]:
+    """
+    解析账单中的积分行 (仅预设提供 build_credit_record 钩子的平台, 如 Workbuddy)。
+    不读 / 不写 api_records; 返回 [{time, platform, project, model, credits, source_file}]。
+    积分按小时 / 日粒度保留在 time 中, 同一文件内同 key 合并求和。
+    """
+    filename = os.path.basename(filepath)
+    if filename.lower().endswith(".zip"):
+        return []
+    records = read_table(filepath)
+    if not records:
+        return []
+    headers = list(records[0].keys())
+    preset = detect_preset(filename, headers)
+    if preset is None:
+        return []
+    build_credit = getattr(preset, "build_credit_record", None)
+    if not callable(build_credit):
+        return []
+    col_map = apply_column_mapping(preset.COLUMN_MAPPING, headers)
+    defaults = getattr(preset, "DEFAULTS", {})
+    merged: Dict[tuple, Dict[str, Any]] = {}
+    order: List[tuple] = []
+    for row in records:
+        entry: Dict[str, Any] = {
+            field: (row.get(col_map[field], "") if col_map.get(field) else "")
+            for field in STANDARD_FIELDS
+        }
+        for field, value in defaults.items():
+            if entry.get(field, "") in ("", None):
+                entry[field] = value
+        entry["source_file"] = filename
+        credit = build_credit(row, entry)
+        if not credit:
+            continue
+        if abs(float(credit.get("credits", 0.0) or 0.0)) < 1e-12:
+            continue
+        key = (credit["time"], credit["platform"], credit["project"], credit["model"])
+        if key in merged:
+            merged[key]["credits"] += float(credit["credits"])
+        else:
+            merged[key] = credit
+            order.append(key)
+    credits = [merged[k] for k in order]
+    if credits:
+        print(
+            f"     积分: {len(credits)} 条, 合计 {sum(c['credits'] for c in credits):.2f}"
+            f" (写入独立积分库, 不进 api_records)",
+            flush=True,
+        )
+    return credits
+
+
+def parse_file_with_credits(filepath: str):
+    """返回 (token 记录, 积分记录); 积分解析在无积分预设时为空列表。"""
+    records = parse_records_from_file(filepath)
+    credits = parse_credit_records_from_file(filepath)
+    return records, credits
 
 
 def _merge_by_key(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -759,6 +826,7 @@ def process_single_file_replace(
     replace_lower: bool = False,
     keep_source: bool = False,
     manage_files: bool = True,
+    credit_db: Optional[CreditDatabase] = None,
 ) -> Dict[str, Any]:
     """
     单文件导入 (替换模式): 新账单替换同平台、日期范围重叠的旧账单。
@@ -779,6 +847,10 @@ def process_single_file_replace(
     manage_files=False 用于原地重建: 只读文件、写数据库, 不展开重命名、不归档、
     不把不再引用的旧归档移入 old/ (数据库清空重导时, 磁盘上的归档保持原样)。
 
+    credit_db: 可选积分库 (Workbuddy 等带积分列的账单)。传入时把解析出的积分记录
+    按同一替换 / 合并规则写入独立积分库 (与主库两本书各自提交, 语义与主库一致);
+    主库仍只写 token + 等价费用, 不含积分字段。
+
     返回:
     {
         "filename":   str,
@@ -790,6 +862,7 @@ def process_single_file_replace(
         "deleted":    int,         # 删除的贡献明细行数
         "written":    int,         # 写入的记录数
         "kept":       int,         # 保留旧值、忽略新值的记录数
+        "credits":    int,         # 写入积分库的积分行数
     }
     """
     # 原始账单 (zip / 平台导出命名) 先展开并重命名, 再按规范文件名导入
@@ -798,18 +871,20 @@ def process_single_file_replace(
             filepath, archive_raw=not dry_run, keep_source=keep_source
         ) or filepath
     filename = os.path.basename(filepath)
-    records = parse_records_from_file(filepath)
+    records, credit_records = parse_file_with_credits(filepath)
 
-    if not records:
+    if not records and not credit_records:
         if not dry_run and manage_files:
             archive_file(filepath, keep_source=keep_source)
         return {
             "filename": filename, "platforms": [], "date_range": None,
             "replaced": [], "merged": [], "records": 0, "deleted": 0,
-            "written": 0, "kept": 0,
+            "written": 0, "kept": 0, "credits": 0,
         }
 
-    platforms = sorted({r.get("platform", "") for r in records if r.get("platform")})
+    platforms = sorted({
+        p for p in (r.get("platform", "") for r in records + credit_records) if p
+    })
     new_range = parse_file_date_range(filename)
 
     overlapped = db.find_overlapping_source_files(platforms, new_range)
@@ -830,7 +905,7 @@ def process_single_file_replace(
         return {
             "filename": filename, "platforms": platforms, "date_range": new_range,
             "replaced": replaced, "merged": merged, "records": len(records),
-            "deleted": 0, "written": 0, "kept": 0,
+            "deleted": 0, "written": 0, "kept": 0, "credits": len(credit_records),
         }
 
     result = db.merge_import(
@@ -839,10 +914,24 @@ def process_single_file_replace(
         partial_merge_files=merged,
         prefer_new=replace_lower,
     )
+    # 积分记录写独立积分库: 同一份账单的重叠判定与主库一致 (同一 new_range)
+    credits_written = 0
+    if credit_db is not None and credit_records:
+        credit_overlapped = credit_db.find_overlapping_source_files(platforms, new_range)
+        credit_replaced, credit_merged = _split_overlaps(new_range, credit_overlapped)
+        credit_result = credit_db.merge_import(
+            credit_records,
+            full_replace_files=credit_replaced,
+            partial_merge_files=credit_merged,
+            prefer_new=replace_lower,
+        )
+        credits_written = credit_result["written"]
     # 不再被任何贡献明细引用的旧账单 (整份替换, 或部分合并后旧贡献已全部让位)
     # 从 archive/ 移入 old/ 留档; 仍承载数据的旧账单继续留在 archive/
     if manage_files:
         active_sources = set(db.list_source_files())
+        if credit_db is not None:
+            active_sources |= set(credit_db.list_source_files())
         for old_name in dict.fromkeys(replaced + merged):
             if old_name not in active_sources:
                 retire_archive_file(old_name)
@@ -854,12 +943,13 @@ def process_single_file_replace(
         "filename": filename, "platforms": platforms, "date_range": new_range,
         "replaced": replaced, "merged": merged, "records": len(records),
         "deleted": result["deleted"], "written": result["written"],
-        "kept": result["kept"],
+        "kept": result["kept"], "credits": credits_written,
     }
 
 
 def process_single_file(
-    db: Database, filepath: str, keep_source: bool = False
+    db: Database, filepath: str, keep_source: bool = False,
+    credit_db: Optional[CreditDatabase] = None,
 ) -> Dict[str, Any]:
     """
     单文件两阶段导入:
@@ -886,13 +976,13 @@ def process_single_file(
     filename = os.path.basename(filepath)
 
     # 空文件直接归档
-    records = parse_records_from_file(filepath)
-    if not records:
+    records, credit_records = parse_file_with_credits(filepath)
+    if not records and not credit_records:
         archive_file(filepath, keep_source=keep_source)
         return {
             "filename": filename,
             "new_count": 0, "merge_count": 0, "same_count": 0,
-            "conflicts": [],
+            "conflicts": [], "_credit_records": [],
         }
 
     # 检测冲突 / 互补合并
@@ -912,6 +1002,7 @@ def process_single_file(
         "_new_records": result["new"],
         "_merge_records": result.get("merges", []),
         "_same_records": result["same"],
+        "_credit_records": credit_records,
     }
 
 
@@ -922,6 +1013,7 @@ def commit_import(
     force_overwrite_conflicts: bool = False,
     overwrite_rows: Optional[List[Dict[str, Any]]] = None,
     keep_source: bool = False,
+    credit_db: Optional[CreditDatabase] = None,
 ) -> int:
     """
     第二阶段执行：确认导入。
@@ -946,6 +1038,20 @@ def commit_import(
         conflict_rows = [c["row"] for c in file_result.get("conflicts", [])]
         if conflict_rows:
             written += db.replace_keys_batch(conflict_rows)
+
+    # 积分记录写独立积分库 (旧 --legacy 流程: 同文件重导覆盖, 覆盖范围整份替换)
+    credit_records = file_result.get("_credit_records") or []
+    if credit_db is not None and credit_records:
+        platforms = sorted({
+            r.get("platform", "") for r in credit_records if r.get("platform")
+        })
+        new_range = parse_file_date_range(os.path.basename(filepath))
+        overlapped = credit_db.find_overlapping_source_files(platforms, new_range)
+        replaced, merged = _split_overlaps(new_range, overlapped)
+        credit_db.merge_import(
+            credit_records, full_replace_files=replaced,
+            partial_merge_files=merged, prefer_new=True,
+        )
 
     # 归档
     archive_file(filepath, keep_source=keep_source)

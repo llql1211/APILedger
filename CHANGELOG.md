@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [未发布]
 
 ### Added
+- 新增 WorkBuddy 积分独立库 `data/workbuddy_credit.db`：按 `(time, platform, project, model)` 存小时级积分（报告按日聚合），与主库同样的替换 / 合并与幂等语义；`--rebuild` 同步清空重建
 - 新增「各平台 Token / 费用对比」图：每平台两根横向条（Token / 费用），横轴为占总量百分比，按 Token 降序排列，位于「每日模型用量变化趋势」之前；Token 只统计 token 计量行，费用包含按次调用
-- 新增 Workbuddy 平台预设：积分账单按 1 积分 = 0.03 元换算费用，各类型按 0.02 : 1 : 4（缓存输入 : 输入 : 输出）参考单价比例缩放分摊费用并拆分为缓存输入 / 输入 / 输出 / 缓存写入；项目默认填 `dsh`，`deepseek-v4.1-flash` 映射为 `DeepSeek-V4.1-Flash-1214`，支持识别 `workbuddy_bill_<月份>_<时间戳>.csv` 并按数据日期重命名
+- 新增 Workbuddy 平台预设：识别 2026-12-21 起的新导出格式（`时间` / `模型` / 四类 token / `积分消耗` / `等价账单`，可选四类单价列），按「等价账单」（优先单价列 `tokens × 单价 / 1e6`，无单价列时按 0.02 : 1 : 4 : 1 兜底并告警）把费用拆成缓存输入 / 输入 / 输出 / 缓存写入；时间截断为日期入主库；积分写入独立库 `data/workbuddy_credit.db`，不进 `api_records`；`deepseek-v4.1-flash` → `DeepSeek-V4.1-Flash-1214`，`hy4flash-free` / `hy4flash` / `hy4-flash-free` → `HY-4-Flash`，`glm-5.3-flash` → `GLM-5.3-Flash`；项目默认 `dsh`；支持识别 `workbuddy_bill_<月份>_<时间戳>.csv` 并按数据日期重命名；旧格式账单不再支持
 - 新增 Reverix 平台预设：使用日志的 `输入 tokens` 按账单费用与单价拆分为缓存输入 / 输入 / 输出，`gpt-6.3-astra` 映射为 `GPT-6.3-Astra`，支持识别原始导出 `usage-logs.xlsx`
 - 预设 `parse_row` 支持返回记录列表，一行账单可拆成多条标准记录（如 Reverix 的合并输入列按单价拆分类型）
 - 命令行支持直接传入账单文件 / 目录路径（可多个），省略时仍扫描 `data/input/`
@@ -35,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 新增「每日平台用量变化趋势」图，在「每日模型用量变化趋势」下方按平台展示每日 Token / 费用堆叠柱形趋势
 
 ### Changed
+- Workbuddy 费用口径改为「等价账单」：不再使用 1 积分 = 0.03 元折算，不再内置 WorkBuddy 单价表或按积分反推费用
 - 导入失败时不再提前归档文件：`pixi run start` 中 `data/input/` 内的文件留在原处，指定路径的原文件保持原位且不产生归档副本；`--rebuild` 中导入失败的归档文件退回 `data/input/` 待处理
 - `pixi run rebuild` 改为原地全量重建：清空数据库后直接读取 `data/archive/` 重导，不再把归档文件搬回 `data/input/`、不再删除数据库文件（新增对应命令行参数 `--rebuild`）；完成后生成报告并自动打开浏览器；`data/archive/` 无账单时直接报错且不改动数据库
 - 指定外部路径导入时，规范文件复制到 `data/archive/`、展开前的原始文件复制到 `data/raw/`，原文件保留；`data/input/` 中的文件仍按原逻辑移走

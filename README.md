@@ -36,10 +36,11 @@ API 账单数据管理与可视化工具（命令行导入 + 自包含 HTML 报�
 | `--report-only` | 只根据现有数据库重新生成报告，不导入账单、不重建数据库 |
 | `--rebuild` | 原地全量重建数据库：清空数据库后直接读取 `data/archive/` 重导，成功文件原地保留、失败文件退回 `data/input/`；完成后生成报告并打开浏览器 |
 | `--no-open` | 生成报告但不弹出浏览器 |
+| `--show-workbuddy-credits` | 报告中显示 WorkBuddy 积分相关图表（默认关闭；`pixi run start` / `report` / `rebuild` 任务默认带上） |
 
 ## HTML 报告概览
 
-单文件自包含 HTML（echarts 内联、离线可用），包含随筛选联动的汇总卡片、九张图表（使用趋势 / 模型 Token·费用对比 / 构成对比 / 项目 Token·费用排序 / 按次调用工具 费用·次数排序 / 各平台 Token·费用对比 / 每日模型用量变化 / 每日平台用量变化 / 模型均价变化）、「历史记录」明细表和浅色 / 暗色主题。
+单文件自包含 HTML（echarts 内联、离线可用），包含随筛选联动的汇总卡片、九张基础图表（使用趋势 / 模型 Token·费用对比 / 构成对比 / 项目 Token·费用排序 / 按次调用工具 费用·次数排序 / 各平台 Token·费用对比 / 每日模型用量变化 / 每日平台用量变化 / 模型均价变化）与可选的 WorkBuddy 积分图表（各模型积分汇率变化趋势 / 各模型 Token·积分占比）、「历史记录」明细表和浅色 / 暗色主题。
 所有单价按 `费用 / 用量` 实时折算展示，不入库。详见 [HTML 报告功能](docs/report.md)。
 
 ## 文档
@@ -63,7 +64,8 @@ APILedger/
 │   ├── report.py               # HTML 报告生成器 (数据提取 + 模板渲染)
 │   ├── report_template.html    # 报告 HTML 模板
 │   ├── report.js               # 报告前端逻辑 (主题/图表/筛选/表格)
-│   ├── db.py                   # SQLite 数据库操作
+│   ├── db.py                   # SQLite 数据库操作 (api_ledger.db)
+│   ├── credit_db.py            # WorkBuddy 积分独立库 (workbuddy_credit.db)
 │   └── importer.py             # 账单扫描/展开、列匹配、导入、归档
 ├── presets/                    # 平台导入预设 (每平台一个 .py 文件, 属于代码)
 │   ├── deepseek.py
@@ -79,6 +81,7 @@ APILedger/
 ├── data/                       # 用户数据与产物 (运行时自动创建, 不入库)
 │   ├── input/  archive/  raw/
 │   ├── api_ledger.db
+│   ├── workbuddy_credit.db   # WorkBuddy 积分独立库 (可选)
 │   └── report.html
 ├── .cache/                     # 第三方下载缓存 (echarts.min.js, 不入库)
 ├── pixi.toml / pixi.lock       # Pixi 环境与任务清单 (依赖唯一来源)

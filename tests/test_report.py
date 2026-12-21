@@ -412,3 +412,96 @@ def _extract_data(html: str) -> str:
     start = html.index(marker) + len(marker)
     end = html.index(";\n  const CHART_COLORS")
     return html[start:end]
+
+
+class TestWorkbuddyCredits:
+    def _credit_db(self, tmp_path, rows):
+        from credit_db import CreditDatabase
+
+        cdb = CreditDatabase(str(tmp_path / "credit.db"))
+        cdb.connect()
+        cdb.merge_import(rows)
+        return cdb
+
+    @pytest.fixture
+    def wb_db(self, tmp_path):
+        db = Database(str(tmp_path / "wb.db"))
+        db.connect()
+        db.upsert_batch([
+            {"bill_start": "2026-12-20", "platform": "Workbuddy", "project": "dsh",
+             "model": "DeepSeek-V4.1-Flash-1214", "type": "输入", "tokens": 1000,
+             "cost": 10.0, "source_file": "workbuddy_2026-12-20_2026-12-20.csv"},
+            {"bill_start": "2026-12-20", "platform": "Workbuddy", "project": "dsh",
+             "model": "HY-4-Flash", "type": "输入", "tokens": 2000,
+             "cost": 0.0, "source_file": "workbuddy_2026-12-20_2026-12-20.csv"},
+        ])
+        yield db
+        db.close()
+
+    def test_default_off_injects_only_enabled_flag(self, wb_db, tmp_path):
+        cdb = self._credit_db(tmp_path, [
+            {"time": "2026-12-20T10:00", "platform": "Workbuddy", "project": "dsh",
+             "model": "DeepSeek-V4.1-Flash-1214", "credits": 25.0,
+             "source_file": "workbuddy_2026-12-20_2026-12-20.csv"},
+        ])
+        import report as report_module
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(report_module, "CREDIT_DB_PATH", str(tmp_path / "credit.db"))
+        try:
+            data = json.loads(_extract_data(build_html(wb_db)))
+            assert data["workbuddyCredits"] == {"enabled": False, "records": []}
+            # 关闭时不读积分库: 即使存在也不注入记录
+            assert all("credits" not in r for r in data["records"])
+        finally:
+            monkeypatch.undo()
+        cdb.close()
+
+    def test_enabled_injects_daily_credits(self, wb_db, tmp_path):
+        cdb = self._credit_db(tmp_path, [
+            {"time": "2026-12-20T10:00", "platform": "Workbuddy", "project": "dsh",
+             "model": "DeepSeek-V4.1-Flash-1214", "credits": 20.0,
+             "source_file": "a.csv"},
+            {"time": "2026-12-20T11:00", "platform": "Workbuddy", "project": "dsh",
+             "model": "DeepSeek-V4.1-Flash-1214", "credits": 5.0,
+             "source_file": "a.csv"},
+        ])
+        data = json.loads(_extract_data(build_html(
+            wb_db, credit_db=cdb, show_workbuddy_credits=True
+        )))
+        wc = data["workbuddyCredits"]
+        assert wc["enabled"] is True
+        assert len(wc["records"]) == 1                 # 小时按天聚合
+        rec = wc["records"][0]
+        assert rec["date"] == "2026-12-20"
+        assert rec["model"] == "DeepSeek-V4.1-Flash-1214"
+        assert rec["credits"] == pytest.approx(25.0)
+        # DATA.records 不混入积分
+        assert all("credits" not in r for r in data["records"])
+
+    def test_missing_credit_db_gives_empty_list(self, wb_db, tmp_path):
+        import report as report_module
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(report_module, "CREDIT_DB_PATH", str(tmp_path / "nope.db"))
+        try:
+            data = json.loads(_extract_data(build_html(wb_db, show_workbuddy_credits=True)))
+            assert data["workbuddyCredits"] == {"enabled": True, "records": []}
+        finally:
+            monkeypatch.undo()
+
+    def test_chart_containers_and_gate(self, seeded_db):
+        html = build_html(seeded_db)
+        assert 'id="chart-wb-rate"' in html and 'id="chart-wb-share"' in html
+        assert 'data-wb-credits' in html
+        assert "WB_CREDITS_ENABLED" in html
+        assert "function renderWbCreditRate" in html
+        assert "function renderWbCreditShare" in html
+        assert "function creditRateLines" in html
+        assert "function creditShareGroups" in html
+        # 位置: 占比图在「各平台对比」右侧 (同 grid 行), 汇率图整行在其后、每日模型用量之前
+        assert html.index('id="chart-platform-bar"') < html.index('id="chart-wb-share"')
+        assert html.index('id="chart-wb-share"') < html.index('id="chart-wb-rate"')
+        assert html.index('id="chart-wb-rate"') < html.index('id="chart-usage"')
+
+    def test_no_credit_rows_created_by_report(self, wb_db):
+        data = json.loads(_extract_data(build_html(wb_db)))
+        assert all(r["type"] != "积分" for r in data["records"])

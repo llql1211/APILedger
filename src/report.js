@@ -70,6 +70,11 @@ function toggleTheme() {
 // ═══════════════════════════════════════════
 const ROWS = DATA.records || [];
 let filtered = ROWS;          // 当前筛选结果
+// WorkBuddy 独立积分库数据 (来自 DATA.workbuddyCredits; 默认关闭, 不读积分库)
+const WB_CREDITS_ENABLED = !!(DATA.workbuddyCredits && DATA.workbuddyCredits.enabled);
+const WB_CREDITS = WB_CREDITS_ENABLED ? (DATA.workbuddyCredits.records || []) : [];
+let filteredCredits = WB_CREDITS;  // 当前筛选后的积分行 (不参与类型筛选)
+let creditFeeRows = ROWS;          // 费用分子: 当前筛选但不含类型筛选
 let page = 1;
 let sortKey = null;           // null = 默认复合排序 (平台→项目→日期)
 let sortDir = -1;
@@ -180,6 +185,15 @@ function fmtPrice(v) {
   const tol = Math.max(0.001, Math.abs(n) * 0.002);
   const digits = Math.abs(n - r2) <= tol ? 2 : 3;
   return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+// ￥/积分 汇率展示: 按量级保留 2~5 位小数 (避免 0.0000 或过长小数)
+function fmtCreditRate(v) {
+  const n = Number(v) || 0;
+  if (!(n > 0)) return '0';
+  if (n >= 100) return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (n >= 1) return n.toLocaleString('zh-CN', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: 5, maximumFractionDigits: 5 });
 }
 
 // 明细表单价单元格: 实时计算 (金额/用量, 元/百万 tokens); 按次计费行仍显示 "-"
@@ -319,6 +333,106 @@ function platformGroups(rowsArg) {
     g.cost += Number(r.cost || 0);
   }
   return [...map.values()].filter(g => g.tokens > 0 || g.cost > 0);
+}
+
+// ── WorkBuddy 积分相关纯函数 ──
+// 范围: 仅 WorkBuddy 平台; 费用分子来自 api_records (等价账单, token 行),
+// 积分分母来自独立积分库 (网页用量明细, 按日聚合)。
+// 不参与类型筛选 (调用方传入的 rows 已排除类型筛选, 这里再按平台过滤)。
+function workbuddyTokenRows(rowsArg) {
+  return (rowsArg || creditFeeRows).filter(
+    r => (r.platform || '') === 'Workbuddy' && !isCallRow(r));
+}
+
+function workbuddyCreditRows(rowsArg) {
+  return (rowsArg || filteredCredits).filter(
+    c => (c.platform || '') === 'Workbuddy');
+}
+
+// 汇率 = 当日等价费用 ÷ 当日网页积分 (仅积分 > 0 的日×模型产生点, 否则 null 断线)
+// 返回 { dates, lines: [{ name, data, costs, credits }], overall }
+function creditRateLines(tokenRowsArg, creditRowsArg) {
+  const tokenRows = workbuddyTokenRows(tokenRowsArg);
+  const creditRows = workbuddyCreditRows(creditRowsArg);
+  const dateSet = new Set();
+  const costBy = new Map();      // model -> Map(date -> cost)
+  const creditsBy = new Map();   // model -> Map(date -> credits)
+  for (const r of tokenRows) {
+    const d = String(r.bill_start || r.date || '').slice(0, 10);
+    if (!d) continue;
+    const m = r.model || '(空)';
+    if (!costBy.has(m)) costBy.set(m, new Map());
+    const byDate = costBy.get(m);
+    byDate.set(d, (byDate.get(d) || 0) + Number(r.cost || 0));
+    dateSet.add(d);
+  }
+  for (const c of creditRows) {
+    const d = String(c.date || c.bill_start || '').slice(0, 10);
+    if (!d) continue;
+    const m = c.model || '(空)';
+    if (!creditsBy.has(m)) creditsBy.set(m, new Map());
+    const byDate = creditsBy.get(m);
+    byDate.set(d, (byDate.get(d) || 0) + Number(c.credits || 0));
+    dateSet.add(d);
+  }
+  const dates = [...dateSet].sort();
+  const modelNames = new Set([...costBy.keys(), ...creditsBy.keys()]);
+  const lines = [];
+  for (const name of modelNames) {
+    const costs = dates.map(d => (costBy.get(name) || new Map()).get(d) || 0);
+    const credits = dates.map(d => (creditsBy.get(name) || new Map()).get(d) || 0);
+    if (!credits.some(v => v > 0)) continue;   // 无积分模型不产生汇率线
+    lines.push({
+      name, costs, credits,
+      data: dates.map((_, i) => credits[i] > 0 ? costs[i] / credits[i] : null),
+    });
+  }
+  lines.sort((a, b) => {
+    const ca = a.costs.reduce((s, v) => s + v, 0);
+    const cb = b.costs.reduce((s, v) => s + v, 0);
+    return cb - ca;
+  });
+  // WorkBuddy 总体线: Σ费用 / Σ积分 (不是各模型汇率平均)
+  const overallCosts = dates.map(d => {
+    let sum = 0;
+    for (const m of modelNames) sum += (costBy.get(m) || new Map()).get(d) || 0;
+    return sum;
+  });
+  const overallCredits = dates.map(d => {
+    let sum = 0;
+    for (const m of modelNames) sum += (creditsBy.get(m) || new Map()).get(d) || 0;
+    return sum;
+  });
+  const overall = {
+    name: 'WorkBuddy 总体', costs: overallCosts, credits: overallCredits,
+    data: dates.map((_, i) => overallCredits[i] > 0
+      ? overallCosts[i] / overallCredits[i] : null),
+  };
+  return { dates, lines, overall };
+}
+
+// 各模型 Token / 积分占比 (WorkBuddy 范围内), 按 Token 降序
+function creditShareGroups(tokenRowsArg, creditRowsArg) {
+  const tokenRows = workbuddyTokenRows(tokenRowsArg);
+  const creditRows = workbuddyCreditRows(creditRowsArg);
+  const map = new Map();
+  const get = (project, name) => {
+    const k = JSON.stringify([project || '', name || '(空)']);
+    if (!map.has(k)) map.set(k, { key: k, name: name || '(空)', label: '', tokens: 0, credits: 0 });
+    return map.get(k);
+  };
+  for (const r of tokenRows) get(r.project, r.model).tokens += Number(r.tokens || 0);
+  for (const c of creditRows) get(c.project, c.model).credits += Number(c.credits || 0);
+  // 展示名: 有相同模型名子集 (如 F 与 F-子集同时出现) 时带项目前缀区分, 否则只用模型名
+  const names = [...new Set([...map.values()].map(g => g.name))];
+  for (const g of map.values()) {
+    const project = JSON.parse(g.key)[0];
+    const clash = names.some(n => n !== g.name && (n.includes(g.name) || g.name.includes(n))) && project;
+    g.label = clash ? project + ' · ' + g.name : g.name;
+  }
+  return [...map.values()]
+    .filter(g => g.tokens > 0 || g.credits > 0)
+    .sort((a, b) => (b.tokens - a.tokens) || (b.credits - a.credits));
 }
 
 // 按按次调用工具 (type) 聚合: 次数 = tokens 列 (按次计费行存的是次数), 费用 = cost。
@@ -1125,9 +1239,126 @@ function renderCharts() {
   renderCallBar(pairedProjectCallRows);
   renderPlatformBar();
   renderStack(pairedRows);
+  renderWbCreditRate();
   renderUsageTrend();
+  renderWbCreditShare();
   renderPlatformUsageTrend();
   renderAvgPrice();
+}
+
+// ── WorkBuddy 积分汇率变化趋势 (￥/积分, 按日 × 模型) ──
+// 仅 WorkBuddy 平台, 不参与类型筛选; 只读积分库里已开启的数据 (关闭时不创建图)
+function renderWbCreditRate() {
+  if (!WB_CREDITS_ENABLED) return;
+  const el = document.getElementById('chart-wb-rate');
+  if (!el) return;
+  const { dates, lines, overall } = creditRateLines(creditFeeRows, filteredCredits);
+  if (!dates.length || (!lines.length && !overall.data.some(v => v != null))) {
+    showEmpty(el, '当前筛选无 WorkBuddy 积分数据');
+    return;
+  }
+  const chart = getChart('wbRate', el);
+  if (!chart) return;
+  const all = [...lines, overall];
+  const seriesMap = new Map(all.map(s => [s.name, s]));
+  const legendRows = legendRowCount(all.map(s => s.name), el.clientWidth, 11);
+  const dashFor = name => name === overall.name ? 'dashed' : 'solid';
+  chart.setOption({
+    tooltip: {
+      trigger: 'axis',
+      formatter: params => {
+        const date = params[0].axisValue;
+        let s = date;
+        for (const p of params) {
+          if (p.value == null) continue;
+          const l = seriesMap.get(p.seriesName);
+          const i = p.dataIndex;
+          s += '<br>' + p.marker + ' ' + p.seriesName + ': ¥'
+             + fmtCreditRate(p.value) + '/积分';
+          if (l) {
+            s += '<br><span style="color:' + P.tipMuted + '">　= '
+               + fmtCost2(l.costs[i]) + ' ÷ ' + fmtNum(l.credits[i]) + ' 积分</span>';
+          }
+        }
+        return s;
+      },
+    },
+    legend: { bottom: 0, type: 'plain', itemGap: 10, textStyle: { fontSize: 11 } },
+    grid: { left: 70, right: 30, top: 46, bottom: 96 + legendRows * 24 },
+    xAxis: { type: 'category', data: dates, axisLabel: { rotate: 45, fontSize: 10 } },
+    yAxis: { type: 'value', name: '汇率(¥/积分)', min: 0,
+             axisLabel: { fontSize: 10,
+               formatter: v => v >= 1
+                 ? Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+                 : v.toFixed(4) } },
+    series: all.map((l, i) => ({
+      name: l.name, type: 'line', smooth: true, connectNulls: false,
+      symbolSize: 5,
+      itemStyle: { color: P.series[i % P.series.length] },
+      lineStyle: { type: dashFor(l.name) },
+      data: l.data,
+    })),
+  }, true);
+}
+
+// ── 各模型 Token / 积分占比 (WorkBuddy 范围内, 横向双条百分比) ──
+function renderWbCreditShare() {
+  if (!WB_CREDITS_ENABLED) return;
+  const el = document.getElementById('chart-wb-share');
+  if (!el) return;
+  const groups = creditShareGroups(creditFeeRows, filteredCredits);
+  if (!groups.length) { showEmpty(el, '当前筛选无 WorkBuddy 数据'); return; }
+  const totalTokens = groups.reduce((s, g) => s + g.tokens, 0);
+  const totalCredits = groups.reduce((s, g) => s + g.credits, 0);
+  const rows = [...groups].reverse();   // 类目轴 index 0 在最下方 → 反转使 Token 最多的在最上
+  fitChartHeight(el, 'wbShare', rows.length);
+  const chart = getChart('wbShare', el);
+  if (!chart) return;
+  chart.setOption({
+    legend: { bottom: 0 },
+    tooltip: {
+      trigger: 'item', axisPointer: { type: 'shadow' },
+      formatter: p => {
+        const g = rows[p.dataIndex];
+        if (!g) return '';
+        const tp = totalTokens ? (g.tokens / totalTokens * 100).toFixed(2) : '0.00';
+        const cp = totalCredits ? (g.credits / totalCredits * 100).toFixed(2) : '0.00';
+        return '<b>' + g.label + '</b><br>'
+             + 'Tokens: ' + fmtTokens(g.tokens) + ' (' + tp + '%)<br>'
+             + '积分: ' + fmtNum(g.credits) + ' (' + cp + '%)';
+      },
+    },
+    // 类目名为模型名 (可能很长), 左留白按最长名称估算, 避免被裁切
+    grid: { left: Math.min(240, 40 + Math.max(...rows.map(g => String(g.label).length)) * 7 + 16),
+            right: 80, top: 24, bottom: 40 },
+    xAxis: (() => {
+      const maxPct = rows.reduce((m, g) =>
+        Math.max(m, totalTokens ? g.tokens / totalTokens * 100 : 0,
+                     totalCredits ? g.credits / totalCredits * 100 : 0), 0);
+      const a = niceAxis(maxPct);
+      return { type: 'value', max: a.max, interval: a.interval,
+               axisLabel: { formatter: '{value}%', fontSize: 10 } };
+    })(),
+    yAxis: { type: 'category', data: rows.map(g => g.label), axisLabel: { fontSize: 10 } },
+    series: [
+      {
+        name: 'Tokens', type: 'bar',
+        data: rows.map(g => totalTokens ? g.tokens / totalTokens * 100 : 0),
+        itemStyle: { color: P.tokens, borderRadius: [0, 4, 4, 0] },
+        barMaxWidth: 12,
+        label: { show: true, position: 'right', color: P.label,
+                 formatter: p => fmtTokens(rows[p.dataIndex].tokens), fontSize: 10 },
+      },
+      {
+        name: '积分', type: 'bar',
+        data: rows.map(g => totalCredits ? g.credits / totalCredits * 100 : 0),
+        itemStyle: { color: P.cost, borderRadius: [0, 4, 4, 0] },
+        barMaxWidth: 12,
+        label: { show: true, position: 'right', color: P.label,
+                 formatter: p => fmtNum(rows[p.dataIndex].credits), fontSize: 10 },
+      },
+    ],
+  }, true);
 }
 
 // ═══════════════════════════════════════════
@@ -1142,16 +1373,30 @@ function applyFilters() {
   const tf = document.getElementById('f-type').value;
   const kw = document.getElementById('f-keyword').value.trim().toLowerCase();
 
-  filtered = ROWS.filter(r => {
+  const matchRow = (r, withType) => {
     if (start && r.bill_start.slice(0, 10) < start) return false;
     if (end && r.bill_start.slice(0, 10) > end) return false;
     if (pf && r.platform !== pf) return false;
     if (pjf && r.project !== pjf) return false;
     if (mf && r.model !== mf) return false;
-    if (tf && r.type !== tf) return false;
+    if (withType && tf && r.type !== tf) return false;
     if (kw && !(r.model + r.project + r.platform + r.type).toLowerCase().includes(kw)) return false;
     return true;
+  };
+  // 费用分子 (WorkBuddy 汇率/占比): 不参与类型筛选
+  creditFeeRows = ROWS.filter(r => matchRow(r, false));
+  // 积分分母: 同一套筛选口径, 但积分行没有 type 字段 → 关键词只匹配 model/project/platform
+  filteredCredits = WB_CREDITS.filter(c => {
+    const d = String(c.date || '').slice(0, 10);
+    if (start && d < start) return false;
+    if (end && d > end) return false;
+    if (pf && c.platform !== pf) return false;
+    if (pjf && c.project !== pjf) return false;
+    if (mf && c.model !== mf) return false;
+    if (kw && !((c.model || '') + (c.project || '') + (c.platform || '')).toLowerCase().includes(kw)) return false;
+    return true;
   });
+  filtered = ROWS.filter(r => matchRow(r, true));
   page = 1;
   renderAll();
 }
@@ -1363,6 +1608,7 @@ window.addEventListener('resize', () => {
   renderUsageTrend(); // 图例换行数 / 底部留白随容器宽度变化, 需重算
   renderPlatformUsageTrend();
   renderAvgPrice();
+  renderWbCreditRate();
 });
 
 // ═══════════════════════════════════════════
@@ -1381,6 +1627,13 @@ buildOptions('f-type', 'type');
 // 必须在首次渲染图表之前, 否则图表实例会按默认主题创建
 setTheme(document.documentElement.dataset.theme);
 document.getElementById('btn-theme').addEventListener('click', toggleTheme);
+// WorkBuddy 积分图表开关: 关闭时移除对应卡片 (不留空态区块);
+// 开启时显示卡片 (占比图放在「各平台对比」右侧的空位, 汇率图整行)
+if (WB_CREDITS_ENABLED) {
+  document.querySelectorAll('[data-wb-credits]').forEach(box => { box.style.display = ''; });
+} else {
+  document.querySelectorAll('[data-wb-credits]').forEach(box => box.remove());
+}
 applyPreset('1m');  // 初始默认区间: 近1月
 
 // ═══════════════════════════════════════════
@@ -1396,5 +1649,7 @@ if (typeof window !== 'undefined') {
     projectGroups, callToolGroups, platformGroups,
     niceAxis, fmtPrice, priceCell,
     fmtNum, fmtCost, fmtCost2, fmtTokens, fmtMetric, tokenUnit, tokenAxis,
+    fmtCreditRate, workbuddyTokenRows, workbuddyCreditRows,
+    creditRateLines, creditShareGroups,
   };
 }

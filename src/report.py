@@ -15,12 +15,14 @@ APILedger - HTML 报告生成器
 import json
 import os
 import urllib.request
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from db import Database
+from credit_db import CreditDatabase, open_existing_credit_db
 from models import UNIT_CALL, normalize_unit
 from paths import (
-    CACHE_DIR, DATA_DIR, ECHARTS_PATH, PROJECT_MAP_PATH, REPORT_JS_PATH, TEMPLATE_PATH,
+    CACHE_DIR, CREDIT_DB_PATH, DATA_DIR, ECHARTS_PATH, PROJECT_MAP_PATH,
+    REPORT_JS_PATH, TEMPLATE_PATH,
 )
 
 # 报告属于用户数据, 与 input/archive/数据库同放 data/, 固定文件名, 重新生成即覆盖
@@ -195,7 +197,73 @@ def _merge_report_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]
     return list(merged.values())
 
 
-def _build_report_data(db: Database) -> Dict[str, Any]:
+def _load_workbuddy_credits(
+    credit_db: Optional[CreditDatabase], enabled: bool,
+    project_map: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """
+    读取 WorkBuddy 独立积分库, 输出 DATA.workbuddyCredits:
+      { enabled: bool, records: [{date, platform, project, model, credits, source_file}] }
+
+    enabled=False 时只注入 enabled 标记, 不读也不打开积分库;
+    积分库缺失/为空时 records 为空列表, 报告仍可生成。
+    日期按需聚合到日 (小时级 time 截断到 YYYY-MM-DD, 同日同模型合并)。
+    """
+    if not enabled:
+        return {"enabled": False, "records": []}
+    opened_here = False
+    if credit_db is None:
+        path = CREDIT_DB_PATH
+        if not os.path.isfile(path):
+            return {"enabled": True, "records": []}
+        credit_db = CreditDatabase(path)
+        credit_db.connect()
+        opened_here = True
+    if credit_db is None:
+        return {"enabled": True, "records": []}
+    if project_map is None:
+        project_map = _load_project_map()
+    try:
+        rows = credit_db.get_all()
+    finally:
+        if opened_here:
+            credit_db.close()
+
+    merged: Dict[tuple, Dict[str, Any]] = {}
+    for r in rows:
+        date = str(r.get("time", ""))[:10]
+        if not date:
+            continue
+        raw_project = r.get("project", "")
+        project = project_map.get(raw_project, raw_project)
+        key = (date, r.get("platform", ""), project, r.get("model", ""))
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = {
+                "date": date,
+                "platform": r.get("platform", ""),
+                "project": project,
+                "model": r.get("model", ""),
+                "credits": float(r.get("credits", 0.0) or 0.0),
+                "source_file": r.get("source_file", ""),
+            }
+        else:
+            existing["credits"] += float(r.get("credits", 0.0) or 0.0)
+            existing["source_file"] = _merge_source_files(
+                existing["source_file"], r.get("source_file", "")
+            )
+    records = sorted(
+        merged.values(),
+        key=lambda x: (x["date"], x["platform"], x["project"], x["model"]),
+    )
+    return {"enabled": True, "records": records}
+
+
+def _build_report_data(
+    db: Database,
+    credit_db: Optional[CreditDatabase] = None,
+    show_workbuddy_credits: bool = False,
+) -> Dict[str, Any]:
     """
     从数据库提取报告所需的全部数据。
 
@@ -255,7 +323,13 @@ def _build_report_data(db: Database) -> Dict[str, Any]:
             flush=True,
         )
 
-    return {"summary": summary, "records": raw_records}
+    return {
+        "summary": summary,
+        "records": raw_records,
+        "workbuddyCredits": _load_workbuddy_credits(
+            credit_db, show_workbuddy_credits, project_map
+        ),
+    }
 
 
 # ═══════════════════════════════════════════════════
@@ -295,9 +369,15 @@ def _load_report_js() -> str:
         return f.read()
 
 
-def build_html(db: Database) -> str:
+def build_html(
+    db: Database,
+    credit_db: Optional[CreditDatabase] = None,
+    show_workbuddy_credits: bool = False,
+) -> str:
     """生成完整 HTML 报告字符串"""
-    data = _build_report_data(db)
+    data = _build_report_data(
+        db, credit_db=credit_db, show_workbuddy_credits=show_workbuddy_credits
+    )
     echarts_tag = _echarts_script_tag()
 
     with open(TEMPLATE_PATH, "r", encoding="utf-8") as f:
@@ -314,7 +394,12 @@ def build_html(db: Database) -> str:
     return html
 
 
-def export_report(db: Database, output_path: str = "") -> str:
+def export_report(
+    db: Database,
+    output_path: str = "",
+    credit_db: Optional[CreditDatabase] = None,
+    show_workbuddy_credits: bool = False,
+) -> str:
     """
     生成报告文件并写入磁盘, 返回文件绝对路径。
     默认写到 data/report.html (固定文件名, 重新生成即覆盖)。
@@ -322,5 +407,8 @@ def export_report(db: Database, output_path: str = "") -> str:
     os.makedirs(DATA_DIR, exist_ok=True)
     path = output_path or os.path.join(DATA_DIR, REPORT_FILENAME)
     with open(path, "w", encoding="utf-8") as f:
-        f.write(build_html(db))
+        f.write(build_html(
+            db, credit_db=credit_db,
+            show_workbuddy_credits=show_workbuddy_credits,
+        ))
     return os.path.abspath(path)

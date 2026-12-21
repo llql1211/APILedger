@@ -52,6 +52,8 @@ const CHART_IDS = [
   'chart-trend', 'chart-model', 'chart-stack', 'chart-usage', 'chart-platform-usage', 'chart-price',
   'chart-project', 'chart-call', 'chart-platform-bar',
 ];
+// WorkBuddy 积分图表 (开关关闭时不创建, 开启时才纳入检查)
+const CREDIT_CHART_IDS = ['chart-wb-rate', 'chart-wb-share'];
 // 趋势图第三曲线名 (所有按次计费项合计; 分类明细在 tooltip), 与 src/report.js 保持一致
 const CALL_SERIES = '按次调用';
 
@@ -122,7 +124,14 @@ console.log(`\n报告: ${REPORT_PATH}`);
 console.log('\n── 渲染与数据口径 ──');
 
 const env = makeEnv();
-const { ROWS, PALETTE } = runReport(env, 'filtered = ROWS; renderCharts(); return { ROWS, PALETTE };');
+const { ROWS, PALETTE, WB_CREDITS_ENABLED: creditsOn, WB_CREDITS } = runReport(env,
+  'const off = typeof WB_CREDITS_ENABLED !== "undefined" && WB_CREDITS_ENABLED;'
+  + ' filtered = ROWS; renderCharts();'
+  + ' return { ROWS, PALETTE, WB_CREDITS_ENABLED: off, WB_CREDITS: typeof WB_CREDITS !== "undefined" ? WB_CREDITS : [] };');
+const ALL_CHART_IDS = creditsOn ? [...CHART_IDS, ...CREDIT_CHART_IDS] : CHART_IDS;
+const hasCreditData = creditsOn
+  && (WB_CREDITS || []).some(c => c.platform === 'Workbuddy' && Number(c.credits) > 0)
+  && ROWS.some(r => r.platform === 'Workbuddy' && r.unit !== 'call' && Number(r.tokens) > 0);
 
 const callRowsAll = ROWS.filter(r => r.unit === 'call');
 const hasCallChart = callRowsAll.some(r => Number(r.tokens || 0) > 0 || Number(r.cost || 0) > 0);
@@ -134,6 +143,7 @@ const expectedCharts = CHART_IDS.filter(id => {
   if (id === 'chart-project') return hasProjectChart;
   return true;
 });
+if (hasCreditData) expectedCharts.unshift(...CREDIT_CHART_IDS);
 
 // 期望的分组口径 (与 report.js 的 projectGroups / callToolGroups 同口径, 用于校验渲染结果)
 function projectTotals(rows) {
@@ -529,13 +539,14 @@ if (!ROWS.length) {
 
   // ── 各图表 tooltip 文案: 不出现 undefined / NaN ──
   const textBad = [];
-  for (const id of CHART_IDS) {
+  for (const id of ALL_CHART_IDS) {
     const opt = env.options[id];
     if (!opt || !opt.tooltip || typeof opt.tooltip.formatter !== 'function') continue;
     let samples = [];
-    if (id === 'chart-price') {
+    if (id === 'chart-price' || id === 'chart-wb-rate') {
       const i = Math.floor(opt.xAxis.data.length / 2);
-      samples = [opt.series.map(s => ({ axisValue: opt.xAxis.data[i], seriesName: s.name, marker: '●', value: s.data[i] }))];
+      samples = [opt.series.map((s, si) => ({ axisValue: opt.xAxis.data[i], dataIndex: i,
+        seriesIndex: si, seriesName: s.name, marker: '●', value: s.data[i] }))];
     } else if (id === 'chart-stack') {
       const i = Math.floor(opt.series[0].data.length / 2);
       samples = [opt.series.map(s => ({ axisValue: opt.yAxis.data[i], dataIndex: i, seriesName: s.name, marker: '■', value: s.data[i] }))];
@@ -620,8 +631,18 @@ if (!darkRun.ROWS.length) {
     const darkLabels = ((darkEnv.options['chart-model'] || {}).series || []).map(s => s.label && s.label.color);
     ok(darkLabels.length > 0 && darkLabels.every(c => c === darkRun.PALETTE.dark.label),
        '暗色下数值标注改用浅色 (默认色压在深底上看不见)', [`实际: ${darkLabels.join(', ')}`]);
+    if (hasCreditData) {
+      const sOpt = darkEnv.options['chart-wb-share'];
+      const shareLabels = ((sOpt || {}).series || []).map(s => s.label && s.label.color);
+      ok(shareLabels.length > 0 && shareLabels.every(c => c === darkRun.PALETTE.dark.label),
+         '暗色下积分占比图数值标注改用浅色', [`实际: ${shareLabels.join(', ')}`]);
+      const rOpt = darkEnv.options['chart-wb-rate'];
+      ok(!!rOpt && (rOpt.series || []).every(s => s.itemStyle && s.itemStyle.color
+           && darkRun.CHART_COLORS_DARK.includes(s.itemStyle.color)),
+         '暗色下积分汇率图使用暗色系列配色');
+    }
     const leaked = [];
-    for (const id of CHART_IDS) {
+    for (const id of ALL_CHART_IDS) {
       const json = JSON.stringify(darkEnv.options[id] || {});
       for (const c of LIGHT_ONLY) if (json.includes(c)) leaked.push(`${id}: ${c}`);
     }
@@ -785,6 +806,44 @@ if (T) {
      && search.models.get('tool-search').count === 3,
      'callToolGroups: 只统计按次计费行, 按 type 汇总并保留模型明细',
      [JSON.stringify(toolGroups.map(g => ({ name: g.name, count: g.count, cost: g.cost })))]);
+
+  // ── WorkBuddy 积分纯函数: 仅 WorkBuddy 范围 / 积分 0 断线 / 无积分模型不画线 ──
+  if (creditsOn && T.creditRateLines && T.creditShareGroups) {
+    const feeRows = [
+      { bill_start: '2026-12-18', platform: 'Workbuddy', project: 'dsh', model: 'DS', tokens: 100, cost: 2, type: '输入', unit: 'token' },
+      { bill_start: '2026-12-18', platform: 'Workbuddy', project: 'dsh', model: 'HY', tokens: 50, cost: 0, type: '输入', unit: 'token' },
+      { bill_start: '2026-12-18', platform: 'Workbuddy', project: 'dsh', model: 'Free', tokens: 10, cost: 1, type: '输入', unit: 'token' },
+      { bill_start: '2026-12-19', platform: 'Workbuddy', project: 'dsh', model: 'DS', tokens: 200, cost: 4, type: '输入', unit: 'token' },
+      { bill_start: '2026-12-19', platform: 'Workbuddy', project: 'dsh', model: 'HY', tokens: 50, cost: 0, type: '输入', unit: 'token' },
+      { bill_start: '2026-12-18', platform: 'Other', project: 'dsh', model: 'X', tokens: 999, cost: 99, type: '输入', unit: 'token' },
+    ];
+    const creditRows = [
+      { date: '2026-12-18', platform: 'Workbuddy', project: 'dsh', model: 'DS', credits: 2 },
+      { date: '2026-12-19', platform: 'Workbuddy', project: 'dsh', model: 'DS', credits: 0 },
+      { date: '2026-12-19', platform: 'Workbuddy', project: 'dsh', model: 'HY', credits: 4 },
+      { date: '2026-12-18', platform: 'Workbuddy', project: 'dsh', model: 'Free', credits: 0 },
+      { date: '2026-12-18', platform: 'Other', project: 'dsh', model: 'Other', credits: 100 },
+    ];
+    const rate = T.creditRateLines(feeRows, creditRows);
+    const ds = rate.lines.find(l => l.name === 'DS');
+    const hy = rate.lines.find(l => l.name === 'HY');
+    ok(rate.dates.join(',') === '2026-12-18,2026-12-19'
+       && ds && ds.data[0] === 1 && ds.data[1] === null
+       && hy && hy.data[0] === null && hy.data[1] === 0
+       && !rate.lines.some(l => l.name === 'X' || l.name === 'Other' || l.name === 'Free')
+       && rate.overall.data[0] === 1.5 && rate.overall.data[1] === 1,
+       'creditRateLines: 仅 WorkBuddy、积分 0 断线、总计 = Σ费用/Σ积分',
+       [JSON.stringify(rate)]);
+    const share = T.creditShareGroups(feeRows, creditRows);
+    const totalTok = share.reduce((s, g) => s + g.tokens, 0);
+    const totalCr = share.reduce((s, g) => s + g.credits, 0);
+    ok(totalTok === 410 && totalCr === 6
+       && !share.some(g => g.name === 'X' || g.name === 'Other')
+       && share[0].name === 'DS'
+       && T.fmtCreditRate(0.5) === '0.50000' && T.fmtCreditRate(123.456) === '123.46',
+       'creditShareGroups: WorkBuddy 范围、Token 降序、占比合计 100%',
+       [JSON.stringify(share)]);
+  }
 }
 
 console.log(failed ? `\n结果: ${failed} 项 FAIL\n` : '\n结果: 全部通过\n');

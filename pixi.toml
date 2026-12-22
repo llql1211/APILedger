@@ -6,15 +6,17 @@ platforms = ["win-64"]
 version = "0.1.1"
 
 [tasks]
-# 本机任务默认打开 WorkBuddy 积分图表 (直接 python src/main.py 默认关闭)
+# 本机任务默认同时生成 WorkBuddy 积分专题报告 (直接 python src/main.py 默认关闭)
 # 日常入口: 导入 data/input 下新账单 (同平台日期重叠的旧账单被替换) 并生成报告
-start = "python src/main.py --show-workbuddy-credits"
+start = "python src/main.py --workbuddy-report"
 # 仅重建展示层: 按现有数据库重新生成报告, 不导入账单、不重建数据库
-report = "python src/main.py --report-only --show-workbuddy-credits"
+report = "python src/main.py --report-only --workbuddy-report"
 # 原地全量重建: 清空数据库, 直接读 data/archive/ 重导 (失败文件退回 input/)
-rebuild = "python src/main.py --rebuild --show-workbuddy-credits"
+rebuild = "python src/main.py --rebuild --workbuddy-report"
 # 校验报告的图表 JS (数据口径 / tooltip / 空态); 需先生成 data/report.html
 check-report = "node tools/report_check/check.mjs"
+# 校验 WorkBuddy 专题报告的图表 JS; 需先生成 data/workbuddy_report.html
+check-workbuddy-report = "node tools/report_check/check_workbuddy.mjs"
 
 [dependencies]
 python = ">=3.10"

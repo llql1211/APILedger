@@ -2,7 +2,7 @@
 APILedger - WorkBuddy 积分独立库 (data/workbuddy_credit.db)
 
 与 api_ledger.db 分开存储: api_records 不加积分字段、不产生积分行。
-积分只用于报告里的「Token/积分占比」与「￥/积分」, 费用仍来自等价账单 (api_records)。
+积分只用于 WorkBuddy 专题报告 (￥/积分、积分单价、每日/模型积分用量等), 费用仍来自等价账单 (api_records)。
 
 数据模型:
   workbuddy_credits      聚合表, 每 key (time, platform, project, model) 一行,

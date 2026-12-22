@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- 报告自带浅色/暗色两套主题: 图表文字画在 canvas 像素里, 浏览器或扩展的强制反色只作用于 DOM
+     (反色不到画布), 所以自己声明支持两套配色, 由脚本按系统偏好或用户选择切换 -->
+<meta name="color-scheme" content="light dark">
+<title>APILedger - WorkBuddy 积分专题报告</title>
+<script>
+  // 尽早定主题, 避免先按浅色渲染再闪一下 (须在样式之前执行)
+  (function () {
+    try {
+      var t = localStorage.getItem('apiledger-theme');
+      if (t !== 'dark' && t !== 'light')
+        t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t;
+    } catch (e) {
+      document.documentElement.dataset.theme = 'light';
+    }
+  })();
+</script>
+<style>
+  :root {
+    /* 浅色主题 (默认); 色值由 report.py 的 THEMES 单一来源生成, 与图表配色同源 */
+    __THEME_CSS_LIGHT__
+    color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    __THEME_CSS_DARK__
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; background: var(--bg); color: var(--text); padding: 24px; }
+  h1 { font-size: 22px; }
+  .page-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .theme-toggle { padding: 4px 12px; border: 1px solid var(--border); background: var(--card); color: var(--muted); border-radius: 6px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+  .theme-toggle:hover { border-color: var(--primary); color: var(--accent); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .card .label { color: var(--muted); font-size: 12px; }
+  .card .value { font-size: 24px; font-weight: 700; margin-top: 4px; }
+  .card .value.cost { color: var(--accent); }
+  .card .value.tokens { color: var(--secondary); }
+  .card .value.credits { color: var(--warn); }
+  .wb-banner { display: none; background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--warn); color: var(--text); border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 12px; line-height: 1.7; }
+  .chart-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 20px; }
+  .chart-box { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .chart-box.wide { grid-column: 1 / -1; }
+  .chart-box h3 { font-size: 14px; margin-bottom: 8px; }
+  .chart-box h3 .hint { color: var(--muted); font-weight: normal; font-size: 12px; }
+  .chart { width: 100%; height: 320px; }
+  #chart-wb-daily-total { height: 360px; }
+  #chart-wb-credit-rate { height: 400px; }
+  #chart-wb-daily-usage { height: 440px; }
+  .chart.empty { position: relative; }
+  .chart-tabs { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .chart-tabs button { padding: 3px 14px; border: 1px solid var(--border); background: var(--card); color: inherit; border-radius: 6px; cursor: pointer; font-size: 12px; }
+  .chart-tabs button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .filters { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 16px; }
+  .filters h3 { font-size: 14px; margin-bottom: 10px; }
+  .filter-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+  .filter-item label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .filter-item select, .filter-item input { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; background: var(--field); color: var(--text); }
+  .filter-item input[type="date"] { width: 150px; }
+  .filter-actions { display: flex; gap: 8px; }
+  .preset { padding: 6px 10px; border: 1px solid var(--border); background: var(--card); color: inherit; border-radius: 6px; cursor: pointer; font-size: 12px; }
+  .preset:hover { border-color: var(--primary); color: var(--accent); }
+  .preset.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .date-hint { font-size: 12px; color: var(--muted); align-self: center; }
+  .btn { padding: 6px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: var(--primary); color: #fff; }
+  .btn.secondary { background: var(--btn2-bg); color: var(--btn2-text); }
+  .table-title { font-size: 15px; margin: 20px 0 10px; }
+  .table-note { font-size: 12px; color: var(--muted); margin: 0 0 10px; line-height: 1.7; }
+  .table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  thead { background: var(--thead); }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { cursor: pointer; user-select: none; font-weight: 600; }
+  th:hover { background: var(--hover); }
+  th .arrow { color: var(--muted); font-size: 10px; }
+  tr:hover { background: var(--row-hover); }
+  tr.anomaly-row { background: var(--hover); }
+  tr.anomaly-row td:nth-child(3) { color: var(--warn); font-weight: 600; }
+  .table-meta { padding: 10px 14px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .pagination { display: flex; gap: 6px; align-items: center; }
+  .pagination button { padding: 4px 12px; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 5px; cursor: pointer; font-size: 12px; }
+  .pagination button:disabled { opacity: 0.4; cursor: default; }
+  .pagination span { font-size: 12px; color: var(--muted); }
+  .num { text-align: right; }
+  @media (max-width: 900px) { .chart-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <div class="page-head">
+    <h1>📊 WorkBuddy 积分专题报告</h1>
+    <button type="button" class="theme-toggle" id="btn-theme">🌙 暗色</button>
+  </div>
+
+  <!-- 筛选栏 (作用于汇总卡片、全部图表和明细表) -->
+  <div class="filters">
+    <h3>🔍 数据筛选</h3>
+    <div class="filter-row">
+      <div class="filter-item"><label>开始日期</label><input type="date" id="f-start"></div>
+      <div class="filter-item"><label>结束日期</label><input type="date" id="f-end"></div>
+      <div class="filter-item"><label>快速区间</label><div style="display:flex;gap:4px;" id="quick-presets">
+        <button type="button" class="preset" data-range="7d">近1周</button>
+        <button type="button" class="preset" data-range="1m">近1月</button>
+        <button type="button" class="preset" data-range="3m">近3月</button>
+        <button type="button" class="preset" data-range="6m">近6月</button>
+        <button type="button" class="preset" data-range="1y">近1年</button>
+        <button type="button" class="preset" data-range="all">全部</button>
+      </div></div>
+      <span class="date-hint" id="date-hint"></span>
+    </div>
+    <div class="filter-row" style="margin-top:10px;">
+      <div class="filter-item"><label>项目</label><select id="f-project"><option value="">全部</option></select></div>
+      <div class="filter-item"><label>模型</label><select id="f-model"><option value="">全部</option></select></div>
+      <div class="filter-actions">
+        <button class="btn" id="btn-apply">应用</button>
+        <button class="btn secondary" id="btn-reset">重置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 汇总卡片 (随筛选联动) -->
+  <div class="cards">
+    <div class="card"><div class="label">总 Tokens</div><div class="value tokens" id="c-tokens">-</div></div>
+    <div class="card"><div class="label">总积分</div><div class="value credits" id="c-credits">-</div></div>
+    <div class="card"><div class="label">总等效花费</div><div class="value cost" id="c-cost">-</div></div>
+    <div class="card"><div class="label">平均汇率（有效日×模型）</div><div class="value" id="c-rate">-</div></div>
+    <div class="card"><div class="label">数据异常（有积分无 Token）</div><div class="value" id="c-anomaly">-</div></div>
+  </div>
+
+  <!-- 有积分无 Token 的数据异常提示 -->
+  <div class="wb-banner" id="wb-anomaly-banner"></div>
+
+  <div class="chart-grid">
+    <div class="chart-box wide">
+      <h3>每日总用量 <span class="hint">(每日总 Token / 等价花费 / 积分；含网页独有积分，无积分模型按免费计)</span></h3>
+      <div class="chart-tabs" id="tabs-wb-total">
+        <button data-m="tokens" class="active">Token</button>
+        <button data-m="cost">等价花费</button>
+        <button data-m="credits">积分</button>
+      </div>
+      <div id="chart-wb-daily-total" class="chart"></div>
+    </div>
+    <div class="chart-box">
+      <h3>模型总 Token / 等价花费 / 积分对比 <span class="hint">(横轴为各自占总量百分比；有 Token 无积分的模型按免费)</span></h3>
+      <div id="chart-wb-model-total" class="chart"></div>
+    </div>
+    <div class="chart-box">
+      <h3>模型 Token / 费用 / 积分构成对比 <span class="hint">(Token 与费用按类型堆叠；积分按模型合计，账单不拆分到 Token 类型)</span></h3>
+      <div class="chart-tabs" id="tabs-wb-stack">
+        <button data-m="tokens" class="active">Token 类型</button>
+        <button data-m="cost">费用</button>
+        <button data-m="credits">积分</button>
+      </div>
+      <div id="chart-wb-model-composition" class="chart"></div>
+    </div>
+    <div class="chart-box wide">
+      <h3>各模型积分汇率变化趋势 <span class="hint">(汇率 = 当日等价费用 ÷ 当日积分，即 1 积分 = 多少 ¥；仅同时有 Token 与积分的日×模型参与，免费模型与数据异常不上图；总体线 = Σ费用 ÷ Σ积分)</span></h3>
+      <div id="chart-wb-credit-rate" class="chart"></div>
+    </div>
+    <div class="chart-box wide">
+      <h3>每日模型用量变化趋势 <span class="hint">(按日 × 模型堆叠；可切换 Token / 等价花费 / 积分；无积分模型按免费计)</span></h3>
+      <div class="chart-tabs" id="tabs-wb-usage">
+        <button data-m="tokens" class="active">Token</button>
+        <button data-m="cost">等价花费</button>
+        <button data-m="credits">积分</button>
+      </div>
+      <div id="chart-wb-daily-usage" class="chart"></div>
+    </div>
+  </div>
+
+  <!-- 明细表 -->
+  <h3 class="table-title">历史记录</h3>
+  <p class="table-note">
+    积分按（日 × 模型）合计记录，仅在「合计」行显示——账单的积分是整行合计，不拆分到 Token 类型，类型明细行的积分列显示「—」。「合计」行的积分单价 = 积分 ÷ 该日该模型总 Token。
+    有 Token 无积分记录按免费处理（积分 0、积分单价 0）；<span style="color:var(--warn);">「数据异常」</span>表示积分库有积分但主库没有 Token 记录，不参与汇率与积分单价计算。
+  </p>
+  <div class="table-wrap">
+    <div class="table-meta">
+      <span style="display:flex;align-items:center;gap:10px;">
+        <span id="table-count">共 0 条</span>
+        <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;">
+          每页显示条数
+          <select id="f-page-size" style="padding:2px 6px;border:1px solid var(--border);border-radius:5px;font-size:12px;color:var(--muted);background:var(--field);cursor:pointer;">
+            <option value="30" selected>30</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+            <option value="all">全部</option>
+          </select>
+        </label>
+      </span>
+      <div class="pagination">
+        <button onclick="changePage(-1)" id="btn-prev">‹ 上一页</button>
+        <span id="page-info">1 / 1</span>
+        <button onclick="changePage(1)" id="btn-next">下一页 ›</button>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th data-k="date">时间</th>
+          <th data-k="model">模型</th>
+          <th data-k="type">类型</th>
+          <th data-k="tokens" class="num">Tokens</th>
+          <th data-k="cost" class="num">等价金额(¥)</th>
+          <th data-k="token_price" class="num">单价(¥/M)</th>
+          <th data-k="credits" class="num">积分</th>
+          <th data-k="credit_price" class="num">单价(积分/M)</th>
+        </tr>
+      </thead>
+      <tbody id="table-body"></tbody>
+    </table>
+  </div>
+
+  __ECHARTS_TAG__
+
+  <script>
+  // 数据与配色 (PALETTE, 与 CSS 变量同源) 由 report.py 注入; 公共逻辑与页面逻辑均在生成时内联 (单文件自包含)
+  const DATA = __DATA_JSON__;
+  const CHART_COLORS = __CHART_COLORS__;
+  const CHART_COLORS_DARK = __CHART_COLORS_DARK__;
+  const PALETTE = __PALETTE__;
+__REPORT_COMMON_JS__
+__REPORT_JS__
+  </script>
+</body>
+</html>

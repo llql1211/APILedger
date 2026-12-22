@@ -36,5 +36,10 @@ CACHE_DIR = os.path.join(PROJECT_ROOT, ".cache")
 ECHARTS_PATH = os.path.join(CACHE_DIR, "echarts.min.js")
 
 TEMPLATE_PATH = os.path.join(SRC_DIR, "report_template.html")
-# 报告前端逻辑 (JS), 由 report.py 注入模板的 __REPORT_JS__ 占位符
+# 通用报告前端逻辑 (JS), 由 report.py 注入模板的 __REPORT_JS__ 占位符
 REPORT_JS_PATH = os.path.join(SRC_DIR, "report.js")
+# 两份报告共用的前端逻辑 (主题 / 格式化 / 图表辅助)
+COMMON_REPORT_JS_PATH = os.path.join(SRC_DIR, "report_common.js")
+# WorkBuddy 专题报告模板与前端逻辑
+WORKBUDDY_TEMPLATE_PATH = os.path.join(SRC_DIR, "workbuddy_report_template.html")
+WORKBUDDY_REPORT_JS_PATH = os.path.join(SRC_DIR, "workbuddy_report.js")

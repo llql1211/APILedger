@@ -167,15 +167,15 @@ class TestWorkbuddyCreditsSwitch:
         )
         return str(path)
 
-    def _report_data(self, out_dir):
+    def _report_data(self, out_dir, filename="report.html"):
         import json
-        html = open(os.path.join(str(out_dir), "report.html"), encoding="utf-8").read()
+        html = open(os.path.join(str(out_dir), filename), encoding="utf-8").read()
         marker = "const DATA = "
         start = html.index(marker) + len(marker)
         end = html.index(";\n  const CHART_COLORS")
         return json.loads(html[start:end])
 
-    def test_default_off_no_credit_data(self, main_env, tmp_path, monkeypatch):
+    def test_default_off_generates_only_general_report(self, main_env, tmp_path, monkeypatch):
         (input_dir, _), factory, out_dir = main_env
         wb = self._write_wb(tmp_path, "workbuddy_2026-12-20_2026-12-20.csv", [{
             "时间": "2026-12-20T10:00", "模型": "hy4flash",
@@ -186,10 +186,13 @@ class TestWorkbuddyCreditsSwitch:
         os.replace(wb, os.path.join(input_dir, os.path.basename(wb)))
         run_main(monkeypatch, "--no-open")
         data = self._report_data(out_dir)
-        assert data["workbuddyCredits"] == {"enabled": False, "records": []}
+        assert "workbuddyCredits" not in data
         assert all("credits" not in r for r in data["records"])
+        main_html = open(os.path.join(str(out_dir), "report.html"), encoding="utf-8").read()
+        assert "积分" not in main_html
+        assert not os.path.exists(os.path.join(str(out_dir), "workbuddy_report.html"))
 
-    def test_flag_on_injects_credits(self, main_env, tmp_path, monkeypatch):
+    def test_flag_on_generates_workbuddy_report(self, main_env, tmp_path, monkeypatch):
         (input_dir, _), factory, out_dir = main_env
         wb = self._write_wb(tmp_path, "workbuddy_2026-12-20_2026-12-20.csv", [{
             "时间": "2026-12-20T10:00", "模型": "hy4flash",
@@ -198,17 +201,46 @@ class TestWorkbuddyCreditsSwitch:
             "积分消耗": "2.5", "等价账单": "0.01",
         }])
         os.replace(wb, os.path.join(input_dir, os.path.basename(wb)))
-        run_main(monkeypatch, "--no-open", "--show-workbuddy-credits")
-        data = self._report_data(out_dir)
+        opened = run_main(monkeypatch, "--workbuddy-report")
+        assert [os.path.basename(p) for p in opened] == ["report.html", "workbuddy_report.html"]
+        main_html = open(os.path.join(str(out_dir), "report.html"), encoding="utf-8").read()
+        assert "积分" not in main_html
+        data = self._report_data(out_dir, "workbuddy_report.html")
         wc = data["workbuddyCredits"]
         assert wc["enabled"] is True
         assert len(wc["records"]) == 1
         assert wc["records"][0]["date"] == "2026-12-20"
         assert wc["records"][0]["model"] == "HY-4-Flash"
         assert wc["records"][0]["credits"] == pytest.approx(2.5)
-        # DATA.records 仍只有 token 行, 不含积分字段
+        # 专题报告的 records 仍只有 WorkBuddy token 行, 不含积分字段
         assert all("credits" not in r for r in data["records"])
         assert all(r["platform"] == "Workbuddy" for r in data["records"])
+
+    def test_legacy_flag_alias_still_generates_workbuddy_report(
+        self, main_env, tmp_path, monkeypatch
+    ):
+        (input_dir, _), factory, out_dir = main_env
+        wb = self._write_wb(tmp_path, "workbuddy_2026-12-20_2026-12-20.csv", [{
+            "时间": "2026-12-20T10:00", "模型": "hy4flash",
+            "缓存输入": "1000", "输入": "0", "输出": "0",
+            "缓存写入token数": "0", "积分消耗": "2.5", "等价账单": "0.01",
+        }])
+        os.replace(wb, os.path.join(input_dir, os.path.basename(wb)))
+        run_main(monkeypatch, "--no-open", "--show-workbuddy-credits")
+        assert os.path.exists(os.path.join(str(out_dir), "workbuddy_report.html"))
+
+    def test_flag_off_keeps_stale_workbuddy_report_with_hint(
+        self, main_env, capsys, monkeypatch
+    ):
+        (input_dir, _), factory, out_dir = main_env
+        os.makedirs(str(out_dir), exist_ok=True)
+        stale = os.path.join(str(out_dir), "workbuddy_report.html")
+        with open(stale, "w", encoding="utf-8") as f:
+            f.write("old")
+        run_main(monkeypatch, "--no-open")
+        out = capsys.readouterr().out
+        assert os.path.exists(stale)
+        assert "可能已过期" in out
 
     def test_pixi_tasks_enable_credits_by_default(self):
         import main
@@ -216,7 +248,7 @@ class TestWorkbuddyCreditsSwitch:
         text = open(os.path.join(root, "pixi.toml"), encoding="utf-8").read()
         for task in ("start", "report", "rebuild"):
             line = next(l for l in text.splitlines() if l.startswith(task + " ="))
-            assert "--show-workbuddy-credits" in line
+            assert "--workbuddy-report" in line
 
 
 class TestRebuild:

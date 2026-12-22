@@ -51,12 +51,8 @@
   .chart { width: 100%; height: 320px; }
   /* 每日模型用量: 底部日期斜标签 + 多行平铺图例, 需要更高的画布 */
   #chart-usage { height: 440px; }
-  /* 积分汇率图: 折线 + 多行平铺图例 */
-  #chart-wb-rate { height: 400px; }
   /* 各模型每日均价: 折线 + 多行平铺图例 */
   #chart-price { height: 400px; }
-  /* 积分占比图: 半栏宽度, 类目名占位更多 */
-  #chart-wb-share { min-height: 320px; }
   .chart.empty { position: relative; }
   .chart-tabs { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
   .chart-tabs button { padding: 3px 14px; border: 1px solid var(--border); background: var(--card); color: inherit; border-radius: 6px; cursor: pointer; font-size: 12px; }
@@ -174,15 +170,6 @@
       <h3>各平台 Token / 费用对比 <span class="hint">(Token 仅统计 token 计量行，费用含按次调用)</span></h3>
       <div id="chart-platform-bar" class="chart"></div>
     </div>
-    <!-- WorkBuddy 积分相关图表 (由 DATA.workbuddyCredits.enabled 控制; 关闭时由 report.js 移除) -->
-    <div class="chart-box" id="wb-share-box" data-wb-credits style="display:none">
-      <h3>各模型 Token / 积分占比 <span class="hint">(WorkBuddy 范围内; 积分来自网页用量明细, 含审查/标题等, Token 来自本地 DSH; 标题 token 未计入; 不参与类型筛选)</span></h3>
-      <div id="chart-wb-share" class="chart"></div>
-    </div>
-    <div class="chart-box wide" id="wb-rate-box" data-wb-credits style="display:none">
-      <h3>各模型积分汇率变化趋势 <span class="hint">(WorkBuddy ￥/积分 = 当日等价费用 ÷ 当日网页积分; 积分 0 断线; 不参与类型筛选)</span></h3>
-      <div id="chart-wb-rate" class="chart"></div>
-    </div>
     <div class="chart-box wide" id="wb-usage-box">
       <h3>每日模型用量变化趋势</h3>
       <div class="chart-tabs" id="tabs-usage">
@@ -259,6 +246,7 @@
   const CHART_COLORS = __CHART_COLORS__;
   const CHART_COLORS_DARK = __CHART_COLORS_DARK__;
   const PALETTE = __PALETTE__;
+__REPORT_COMMON_JS__
 __REPORT_JS__
   </script>
 </body>

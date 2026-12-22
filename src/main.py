@@ -8,7 +8,8 @@ APILedger - API 账单管理工具 (命令行入口)
      - 同平台、文件名日期区段重叠的旧账单被新账单替换; 仅部分重叠时逐 key 合并
        (新旧都有且新值更低时默认保留旧值, 视为部分导出)
      - 不再被引用的旧归档账单自动移入 data/old/ 留档
-     - 完成后生成 data/report.html 并自动用浏览器打开
+     - 完成后生成 data/report.html 并自动用浏览器打开;
+       开启 --workbuddy-report 时另生成 data/workbuddy_report.html (WorkBuddy 积分专题报告)
      - 指定路径导入时默认保留原文件; --delete-source 在成功后删除原位置文件
 
 命令行参数:
@@ -25,8 +26,9 @@ APILedger - API 账单管理工具 (命令行入口)
                    (成功文件原地保留; 失败文件退回 data/input/, 不读 input/)
                    完成后生成报告并打开浏览器
     --no-open      生成报告但不弹出浏览器
-    --show-workbuddy-credits  报告中显示 WorkBuddy 积分相关图表 (默认关闭;
-                   本机 pixi.toml 的 start / report / rebuild 任务默认带上该参数)
+    --workbuddy-report  同时生成 WorkBuddy 积分专题报告 data/workbuddy_report.html
+                   (默认关闭; 本机 pixi.toml 的 start / report / rebuild 任务默认带上;
+                   旧参数 --show-workbuddy-credits 保留为兼容别名)
 """
 
 import argparse
@@ -50,7 +52,11 @@ from importer import (
     commit_import,
     NoPresetError,
 )
-from report import export_report
+from report import (
+    WORKBUDDY_REPORT_FILENAME,
+    export_report,
+    export_workbuddy_report,
+)
 from paths import CREDIT_DB_PATH
 
 
@@ -412,6 +418,35 @@ def open_in_browser(path: str):
     webbrowser.open(url)
 
 
+def generate_reports(
+    db: Database,
+    credit_db: CreditDatabase,
+    with_workbuddy: bool = False,
+    no_open: bool = False,
+) -> tuple:
+    """
+    生成报告文件并返回 (通用报告路径, WorkBuddy 专题报告路径或 "")。
+
+    通用报告始终生成且不读取积分库; with_workbuddy=True 时额外生成专题报告。
+    关闭专题报告时不删除旧文件, 仅提示可能过期。
+    """
+    path = export_report(db)
+    print(f"\n报告已生成: {path}")
+    wb_path = ""
+    if with_workbuddy:
+        wb_path = export_workbuddy_report(db, credit_db=credit_db)
+        print(f"WorkBuddy 专题报告已生成: {wb_path}")
+    else:
+        stale = os.path.join(os.path.dirname(path), WORKBUDDY_REPORT_FILENAME)
+        if os.path.exists(stale):
+            print(f"提示: 未生成 WorkBuddy 专题报告; 旧专题报告仍在 {stale}, 可能已过期")
+    if not no_open:
+        open_in_browser(path)
+        if wb_path:
+            open_in_browser(wb_path)
+    return path, wb_path
+
+
 def main():
     # Windows 控制台默认多为 GBK, 输出 ¥ 等字符会 UnicodeEncodeError 直接中断收尾提示;
     # 改为不可编码字符用 ? 顶替 (报告已生成, 不该因一行提示崩掉)
@@ -442,9 +477,11 @@ def main():
                               "重新导入 (成功文件原地保留, 失败文件退回 data/input/)")
     parser.add_argument("--no-open", action="store_true", help="生成报告但不弹出浏览器")
     parser.add_argument(
-        "--show-workbuddy-credits", action="store_true",
-        help="报告中显示 WorkBuddy 积分相关图表 (默认关闭; "
-             "pixi.toml 的 start / report / rebuild 任务默认带上)",
+        "--workbuddy-report", "--show-workbuddy-credits",
+        dest="workbuddy_report", action="store_true",
+        help="同时生成 WorkBuddy 积分专题报告 data/workbuddy_report.html "
+             "(默认关闭; pixi.toml 的 start / report / rebuild 任务默认带上; "
+             "旧参数 --show-workbuddy-credits 保留为兼容别名)",
     )
     args = parser.parse_args()
 
@@ -491,22 +528,11 @@ def main():
             except FileNotFoundError as e:
                 parser.error(str(e))
             if not args.no_report:
-                path = export_report(
-                    db,
-                    show_workbuddy_credits=args.show_workbuddy_credits,
-                )
-                print(f"\n报告已生成: {path}")
-                if not args.no_open:
-                    open_in_browser(path)
+                generate_reports(db, credit_db, args.workbuddy_report, args.no_open)
             return
 
         if args.report_only:
-            path = export_report(
-                db, show_workbuddy_credits=args.show_workbuddy_credits
-            )
-            print(f"\n报告已生成: {path}")
-            if not args.no_open:
-                open_in_browser(path)
+            generate_reports(db, credit_db, args.workbuddy_report, args.no_open)
             return
 
         if args.legacy:
@@ -531,12 +557,7 @@ def main():
                                credit_db=credit_db)
 
         if not args.dry_run and not args.no_report:
-            path = export_report(
-                db, show_workbuddy_credits=args.show_workbuddy_credits
-            )
-            print(f"\n报告已生成: {path}")
-            if not args.no_open:
-                open_in_browser(path)
+            generate_reports(db, credit_db, args.workbuddy_report, args.no_open)
     finally:
         credit_db.close()
         db.close()

@@ -1,208 +1,35 @@
 /**
- * APILedger - 报告前端逻辑
+ * APILedger - 通用账单报告前端逻辑
  *
  * 由 report.py 在生成报告时注入 report_template.html 的 <script> 块 (替换模板里的
  * JS 占位符), 生成的 HTML 仍是单文件自包含。模板只管 HTML/CSS 与数据占位, 本文件管:
- *   - 主题切换与 ECharts 主题注册
  *   - 汇总卡片 / 趋势 / 模型对比 / 项目排序 / 按次调用工具排序 / 构成堆叠 /
  *     每日用量 / 每日平台用量 / 每日均价 图表
  *   - 筛选、明细表排序与翻页
+ * 通用报告只包含各平台按 RMB 结算的费用口径, 不含 WorkBuddy 专题统计;
+ * WorkBuddy 专题内容全部在 workbuddy_report.js 中。
  *
- * 依赖同一 script 块内先声明的 DATA / PALETTE 与 echarts (配色由 report.py 注入)。
+ * 主题 / 格式化 / 类型归并 / 图表辅助由 report_common.js 注入同一 script 块。
  * 校验: `node --check src/report.js` 查语法, `pixi run check-report` 跑数据口径。
  */
-
-// ═══════════════════════════════════════════
-// 主题 (浅色 / 暗色)
-// ═══════════════════════════════════════════
-// 图表文字与图例由 ECharts 画在 canvas 像素里, 浏览器/扩展的"强制暗色"只反色 DOM, 反色不到
-// 画布 → 与其跟它对着干, 不如自带一套暗色配色。DOM 配色走 CSS 变量 (:root[data-theme="dark"]),
-// 图表配色走注入的 PALETTE: 两者色值都来自 report.py 的 THEMES 单一来源 (本文件不硬编码颜色),
-// 坐标轴/图例/tooltip 等通用样式由 registerTheme 从 PALETTE 派生。
-// 注意: 主题在 echarts.init 时绑定, 切换主题必须销毁实例重建 (见 toggleTheme)。
-if (typeof echarts !== 'undefined' && echarts.registerTheme) {
-  // 浅色沿用 ECharts 默认坐标轴/图例/tooltip 配色 (保持原观感), 只显式给画布底
-  // (与卡片同色): 画布透明时, 一旦 DOM 被外部工具暗化就会压住图内文字
-  echarts.registerTheme('apiLedgerLight', { backgroundColor: PALETTE.light.canvas });
-  const DARK_PALETTE = PALETTE.dark;
-  const AXIS_DARK = {
-    axisLine: { lineStyle: { color: DARK_PALETTE.border } },
-    axisTick: { lineStyle: { color: DARK_PALETTE.border } },
-    axisLabel: { color: DARK_PALETTE.muted },
-    // 网格线与坐标轴文字同色 (顶部/底部日期文字颜色), 线性轴与对数轴保持一致
-    splitLine: { lineStyle: { color: DARK_PALETTE.muted } },
-    nameTextStyle: { color: DARK_PALETTE.muted },
-  };
-  echarts.registerTheme('apiLedgerDark', {
-    backgroundColor: DARK_PALETTE.canvas,
-    color: DARK_PALETTE.series,        // 未显式指定颜色的系列兜底
-    // logAxis 与 valueAxis 分开注册: 否则对数轴回退到 ECharts 默认浅色主题 (白网格线)
-    categoryAxis: AXIS_DARK, valueAxis: AXIS_DARK, logAxis: AXIS_DARK,
-    legend: { textStyle: { color: DARK_PALETTE.text } },
-    tooltip: {
-      backgroundColor: DARK_PALETTE.tooltipBg, borderColor: DARK_PALETTE.border,
-      textStyle: { color: DARK_PALETTE.text },
-    },
-  });
-}
-
-const THEME_KEY = 'apiledger-theme';   // 手动选择存在这里 (与头部脚本同一个键)
-let themeName = 'light';
-let P = PALETTE.light;                 // 当前主题配色, 渲染函数统一从这里取色
-
-function setTheme(name) {
-  themeName = PALETTE[name] ? name : 'light';
-  P = PALETTE[themeName];
-  document.documentElement.dataset.theme = themeName;
-  const btn = document.getElementById('btn-theme');
-  if (btn) btn.textContent = themeName === 'dark' ? '☀️ 浅色' : '🌙 暗色';
-}
-
-function toggleTheme() {
-  setTheme(themeName === 'dark' ? 'light' : 'dark');
-  try { localStorage.setItem(THEME_KEY, themeName); } catch (e) { /* file:// 下可能不可写 */ }
-  Object.keys(charts).forEach(id => disposeChart(id));
-  renderCharts();
-}
 
 // ═══════════════════════════════════════════
 // 状态
 // ═══════════════════════════════════════════
 const ROWS = DATA.records || [];
 let filtered = ROWS;          // 当前筛选结果
-// WorkBuddy 独立积分库数据 (来自 DATA.workbuddyCredits; 默认关闭, 不读积分库)
-const WB_CREDITS_ENABLED = !!(DATA.workbuddyCredits && DATA.workbuddyCredits.enabled);
-const WB_CREDITS = WB_CREDITS_ENABLED ? (DATA.workbuddyCredits.records || []) : [];
-let filteredCredits = WB_CREDITS;  // 当前筛选后的积分行 (不参与类型筛选)
-let creditFeeRows = ROWS;          // 费用分子: 当前筛选但不含类型筛选
 let page = 1;
 let sortKey = null;           // null = 默认复合排序 (平台→项目→日期)
 let sortDir = -1;
 let pageSize = 30;            // 明细表每页条数 (Infinity = 全部)
 
-// 图表实例与指标状态
-const charts = {};
+// 图表指标状态
 const chartMetric = { stack: 'tokens', usage: 'tokens', platformUsage: 'tokens' };  // 可切换指标: 构成堆叠 / 每日用量
 let trendGran = '日';
 let priceAxisScale = 'value';  // 均价图纵轴刻度: value 线性 (默认, 读数更准) / log 对数 (看相对变化)
 
-// 类型归并: 预设价格推断可能产生 "输入(缓存命中)" 等类型名, 统一归入三桶
-// 数组顺序即堆叠顺序 (自下而上): 缓存输入 → 输入 → 输出; 匹配规则显式互斥, 与顺序无关
-// 颜色不写死在这里, 取 P.bucket[key] (随主题变)
-const TYPE_BUCKETS = [
-  { key: '缓存输入', match: t => t.includes('缓存') },
-  { key: '输入', match: t => !t.includes('缓存') && !t.includes('输出') },
-  { key: '输出', match: t => t.includes('输出') },
-];
-
-// 类型 → 三桶下标; 匹配规则覆盖所有取值, 兜底归入"输入"桶
-function bucketIndex(type) {
-  const i = TYPE_BUCKETS.findIndex(b => b.match(String(type || '')));
-  return i < 0 ? 1 : i;
-}
-
-// 类型 → 三桶名 (缓存输入 / 输入 / 输出)
-function bucketType(type) { return TYPE_BUCKETS[bucketIndex(type)].key; }
-
-// ═══════════════════════════════════════════
-// 格式化工具
-// ═══════════════════════════════════════════
-function fmtNum(v) { return Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 }); }
-function fmtCost(v) { return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 4, maximumFractionDigits: 4 }); }
-function fmtCost2(v) { return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-
-// token 用量自适应单位 (参考 DSH-Cost 的 compactTokens): ≥1M → M(3 位), ≥1K → K(1 位),
-// 其余用整数。不再一律折算成 M + 3 位小数, 小用量不会塌成 "0.000 M"。
-const TOKEN_UNITS = [
-  { min: 1e6, div: 1e6, suffix: 'M', decimals: 3 },
-  { min: 1e3, div: 1e3, suffix: 'K', decimals: 1 },
-  { min: 0, div: 1, suffix: '', decimals: 0 },
-];
-function tokenUnit(v) {
-  const n = Math.abs(Number(v) || 0);
-  return TOKEN_UNITS.find(u => n >= u.min) || TOKEN_UNITS[TOKEN_UNITS.length - 1];
-}
-function fmtTokens(v) {
-  const u = tokenUnit(v);
-  const n = Number(v) / u.div;
-  const text = u.suffix
-    ? n.toLocaleString('zh-CN', { minimumFractionDigits: u.decimals, maximumFractionDigits: u.decimals })
-    : fmtNum(n);
-  return text + (u.suffix ? ' ' + u.suffix : '');
-}
-// 数轴单位随数据量级自适应: 名称与刻度用同一个单位, 避免 tooltip 写 "500" 而数轴写 "0.0005 M"
-function tokenAxis(values) {
-  let max = 0;
-  for (const v of values) {
-    const n = Math.abs(Number(v) || 0);
-    if (n > max) max = n;
-  }
-  const u = tokenUnit(max);
-  return {
-    name: 'Tokens' + (u.suffix ? '(' + u.suffix + ')' : ''),
-    formatter: x => (Number(x) / u.div).toLocaleString('zh-CN', { maximumFractionDigits: u.decimals }),
-  };
-}
-// 图表/卡片中的 tokens 展示自适应单位; 费用仍保留 4 位 (表格内明细用)
-function fmtMetric(v, metric) { return metric === 'cost' ? fmtCost(v) : fmtTokens(v); }
-
-// 按次计量行 (网页搜索 / 网页抓取 / OCR / 生图 ...): tokens 列是调用次数或张数
-function isCallRow(row) { return !!row && row.unit === 'call'; }
-
-// 实时单价 = 金额 / 用量; token 行换算成 元/百万 tokens, call 行是 元/次(张)。
-// 单价不入库, 全部按当前行的 cost / tokens 现算 (无用量时为 0)。
-function effectiveUnitPrice(row) {
-  const tokens = Number(row && row.tokens || 0);
-  if (!(tokens > 0)) return 0;
-  const cost = Number(row && row.cost || 0);
-  return isCallRow(row) ? cost / tokens : cost * 1_000_000 / tokens;
-}
-
 // 趋势图第三曲线: 所有按次计费项合计为一条线, 分类明细放 tooltip, 不再增加序列 / 坐标轴
 const CALL_SERIES = '按次调用';
-
-// 数轴美观刻度: interval 取 1/2/5×10^n 且 ≥ v/steps, max 为 interval 的整数倍且 ≥ v。
-// 上限贴近最长条的值, 刻度尽量为整数 (如 v=45.2 → interval 10, max 50)
-function niceAxis(v, steps = 9) {
-  if (!(v > 0)) return { max: 1, interval: 1 };
-  const raw = v / steps;
-  const base = Math.pow(10, Math.floor(Math.log10(raw)));
-  let interval = 10 * base;
-  for (const m of [1, 2, 5]) {
-    if (m * base >= raw) { interval = m * base; break; }
-  }
-  const max = Math.ceil((v - 1e-9) / interval) * interval;
-  return { max: Number(max.toFixed(10)), interval };
-}
-
-// 单价展示精度: 默认 2 位小数, 折算产生的微小误差自动吸附 (2.0001 → ¥2.00);
-// 只有第 3 位小数确实是有效数字时才保留 3 位 (0.115 → ¥0.115)。
-// 金额/用量折算的误差随价格量级放大, 容差取价格的 0.2% (下限 0.001),
-// 保证小额三位单价不被吞掉、大额单价的千分位噪声不误显示为有效数字。
-function fmtPrice(v) {
-  const n = Number(v) || 0;
-  const r2 = Math.round(n * 100) / 100;
-  const tol = Math.max(0.001, Math.abs(n) * 0.002);
-  const digits = Math.abs(n - r2) <= tol ? 2 : 3;
-  return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-}
-
-// ￥/积分 汇率展示: 按量级保留 2~5 位小数 (避免 0.0000 或过长小数)
-function fmtCreditRate(v) {
-  const n = Number(v) || 0;
-  if (!(n > 0)) return '0';
-  if (n >= 100) return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  if (n >= 1) return n.toLocaleString('zh-CN', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 5, maximumFractionDigits: 5 });
-}
-
-// 明细表单价单元格: 实时计算 (金额/用量, 元/百万 tokens); 按次计费行仍显示 "-"
-function priceCell(row) {
-  if (isCallRow(row)) return '-';
-  const v = effectiveUnitPrice(row);
-  if (!v) return '-';
-  return fmtPrice(v);
-}
 
 // ═══════════════════════════════════════════
 // 聚合工具 (对 filtered 实时计算)
@@ -334,106 +161,6 @@ function platformGroups(rowsArg) {
   return [...map.values()].filter(g => g.tokens > 0 || g.cost > 0);
 }
 
-// ── WorkBuddy 积分相关纯函数 ──
-// 范围: 仅 WorkBuddy 平台; 费用分子来自 api_records (等价账单, token 行),
-// 积分分母来自独立积分库 (网页用量明细, 按日聚合)。
-// 不参与类型筛选 (调用方传入的 rows 已排除类型筛选, 这里再按平台过滤)。
-function workbuddyTokenRows(rowsArg) {
-  return (rowsArg || creditFeeRows).filter(
-    r => (r.platform || '') === 'Workbuddy' && !isCallRow(r));
-}
-
-function workbuddyCreditRows(rowsArg) {
-  return (rowsArg || filteredCredits).filter(
-    c => (c.platform || '') === 'Workbuddy');
-}
-
-// 汇率 = 当日等价费用 ÷ 当日网页积分 (仅积分 > 0 的日×模型产生点, 否则 null 断线)
-// 返回 { dates, lines: [{ name, data, costs, credits }], overall }
-function creditRateLines(tokenRowsArg, creditRowsArg) {
-  const tokenRows = workbuddyTokenRows(tokenRowsArg);
-  const creditRows = workbuddyCreditRows(creditRowsArg);
-  const dateSet = new Set();
-  const costBy = new Map();      // model -> Map(date -> cost)
-  const creditsBy = new Map();   // model -> Map(date -> credits)
-  for (const r of tokenRows) {
-    const d = String(r.bill_start || r.date || '').slice(0, 10);
-    if (!d) continue;
-    const m = r.model || '(空)';
-    if (!costBy.has(m)) costBy.set(m, new Map());
-    const byDate = costBy.get(m);
-    byDate.set(d, (byDate.get(d) || 0) + Number(r.cost || 0));
-    dateSet.add(d);
-  }
-  for (const c of creditRows) {
-    const d = String(c.date || c.bill_start || '').slice(0, 10);
-    if (!d) continue;
-    const m = c.model || '(空)';
-    if (!creditsBy.has(m)) creditsBy.set(m, new Map());
-    const byDate = creditsBy.get(m);
-    byDate.set(d, (byDate.get(d) || 0) + Number(c.credits || 0));
-    dateSet.add(d);
-  }
-  const dates = [...dateSet].sort();
-  const modelNames = new Set([...costBy.keys(), ...creditsBy.keys()]);
-  const lines = [];
-  for (const name of modelNames) {
-    const costs = dates.map(d => (costBy.get(name) || new Map()).get(d) || 0);
-    const credits = dates.map(d => (creditsBy.get(name) || new Map()).get(d) || 0);
-    if (!credits.some(v => v > 0)) continue;   // 无积分模型不产生汇率线
-    lines.push({
-      name, costs, credits,
-      data: dates.map((_, i) => credits[i] > 0 ? costs[i] / credits[i] : null),
-    });
-  }
-  lines.sort((a, b) => {
-    const ca = a.costs.reduce((s, v) => s + v, 0);
-    const cb = b.costs.reduce((s, v) => s + v, 0);
-    return cb - ca;
-  });
-  // WorkBuddy 总体线: Σ费用 / Σ积分 (不是各模型汇率平均)
-  const overallCosts = dates.map(d => {
-    let sum = 0;
-    for (const m of modelNames) sum += (costBy.get(m) || new Map()).get(d) || 0;
-    return sum;
-  });
-  const overallCredits = dates.map(d => {
-    let sum = 0;
-    for (const m of modelNames) sum += (creditsBy.get(m) || new Map()).get(d) || 0;
-    return sum;
-  });
-  const overall = {
-    name: 'WorkBuddy 总体', costs: overallCosts, credits: overallCredits,
-    data: dates.map((_, i) => overallCredits[i] > 0
-      ? overallCosts[i] / overallCredits[i] : null),
-  };
-  return { dates, lines, overall };
-}
-
-// 各模型 Token / 积分占比 (WorkBuddy 范围内), 按 Token 降序
-function creditShareGroups(tokenRowsArg, creditRowsArg) {
-  const tokenRows = workbuddyTokenRows(tokenRowsArg);
-  const creditRows = workbuddyCreditRows(creditRowsArg);
-  const map = new Map();
-  const get = (project, name) => {
-    const k = JSON.stringify([project || '', name || '(空)']);
-    if (!map.has(k)) map.set(k, { key: k, name: name || '(空)', label: '', tokens: 0, credits: 0 });
-    return map.get(k);
-  };
-  for (const r of tokenRows) get(r.project, r.model).tokens += Number(r.tokens || 0);
-  for (const c of creditRows) get(c.project, c.model).credits += Number(c.credits || 0);
-  // 展示名: 有相同模型名子集 (如 F 与 F-子集同时出现) 时带项目前缀区分, 否则只用模型名
-  const names = [...new Set([...map.values()].map(g => g.name))];
-  for (const g of map.values()) {
-    const project = JSON.parse(g.key)[0];
-    const clash = names.some(n => n !== g.name && (n.includes(g.name) || g.name.includes(n))) && project;
-    g.label = clash ? project + ' · ' + g.name : g.name;
-  }
-  return [...map.values()]
-    .filter(g => g.tokens > 0 || g.credits > 0)
-    .sort((a, b) => (b.tokens - a.tokens) || (b.credits - a.credits));
-}
-
 // 按按次调用工具 (type) 聚合: 次数 = tokens 列 (按次计费行存的是次数), 费用 = cost。
 // models 记录各工具模型明细, 供 tooltip 展示; 返回未排序的分组。
 function callToolGroups(rowsArg) {
@@ -494,44 +221,6 @@ function periodSum(rows, valueKey, gran) {
     }
   }
   return { keys, values };
-}
-
-function disposeChart(id) {
-  if (charts[id]) {
-    try { charts[id].dispose(); } catch (e) { /* 忽略已释放实例 */ }
-    delete charts[id];
-  }
-}
-
-function showEmpty(el, msg) {
-  disposeChart(el.id);
-  el.dataset.hadContent = 1;
-  el.style.height = '';   // 恢复 .chart 默认高度, 避免沿用上一次动态高度
-  el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--empty);font-size:13px;">' + msg + '</div>';
-}
-
-function getChart(id, el) {
-  if (typeof echarts === 'undefined') return null;
-  if (el.dataset.hadContent) {
-    // 空态曾清空容器 (canvas 已销毁), 必须释放死实例并重建
-    el.innerHTML = '';
-    delete el.dataset.hadContent;
-    disposeChart(id);
-  }
-  if (!charts[id]) charts[id] = echarts.init(el, 'apiLedger' + (themeName === 'dark' ? 'Dark' : 'Light'));
-  return charts[id];
-}
-
-// 横向条形图的类目行数随筛选变化: 以 .chart 默认高度为下限, 按行数向下拉伸。
-// 两个类目图 (模型对比 / 构成对比) 的 grid 上下留白都是 60px (top 20 + bottom 40)。
-const CHART_MIN_HEIGHT = 320;
-// 模型对比图每个类目有两根条 (Tokens / 费用), 行距取大一些
-const CHART_ROW_HEIGHT = 36;
-const CHART_GRID_VPAD = 60;
-function fitChartHeight(el, chartId, rowCount) {
-  const h = Math.max(CHART_MIN_HEIGHT, rowCount * CHART_ROW_HEIGHT + CHART_GRID_VPAD);
-  el.style.height = h + 'px';
-  if (charts[chartId]) charts[chartId].resize();
 }
 
 // 模型对比 / 构成对比在图表网格中同一行, 两张图取相同的类目行数(较大值)定高,
@@ -1238,126 +927,9 @@ function renderCharts() {
   renderCallBar(pairedProjectCallRows);
   renderPlatformBar();
   renderStack(pairedRows);
-  renderWbCreditRate();
   renderUsageTrend();
-  renderWbCreditShare();
   renderPlatformUsageTrend();
   renderAvgPrice();
-}
-
-// ── WorkBuddy 积分汇率变化趋势 (￥/积分, 按日 × 模型) ──
-// 仅 WorkBuddy 平台, 不参与类型筛选; 只读积分库里已开启的数据 (关闭时不创建图)
-function renderWbCreditRate() {
-  if (!WB_CREDITS_ENABLED) return;
-  const el = document.getElementById('chart-wb-rate');
-  if (!el) return;
-  const { dates, lines, overall } = creditRateLines(creditFeeRows, filteredCredits);
-  if (!dates.length || (!lines.length && !overall.data.some(v => v != null))) {
-    showEmpty(el, '当前筛选无 WorkBuddy 积分数据');
-    return;
-  }
-  const chart = getChart('wbRate', el);
-  if (!chart) return;
-  const all = [...lines, overall];
-  const seriesMap = new Map(all.map(s => [s.name, s]));
-  const legendRows = legendRowCount(all.map(s => s.name), el.clientWidth, 11);
-  const dashFor = name => name === overall.name ? 'dashed' : 'solid';
-  chart.setOption({
-    tooltip: {
-      trigger: 'axis',
-      formatter: params => {
-        const date = params[0].axisValue;
-        let s = date;
-        for (const p of params) {
-          if (p.value == null) continue;
-          const l = seriesMap.get(p.seriesName);
-          const i = p.dataIndex;
-          s += '<br>' + p.marker + ' ' + p.seriesName + ': ¥'
-             + fmtCreditRate(p.value) + '/积分';
-          if (l) {
-            s += '<br><span style="color:' + P.tipMuted + '">　= '
-               + fmtCost2(l.costs[i]) + ' ÷ ' + fmtNum(l.credits[i]) + ' 积分</span>';
-          }
-        }
-        return s;
-      },
-    },
-    legend: { bottom: 0, type: 'plain', itemGap: 10, textStyle: { fontSize: 11 } },
-    grid: { left: 70, right: 30, top: 46, bottom: 96 + legendRows * 24 },
-    xAxis: { type: 'category', data: dates, axisLabel: { rotate: 45, fontSize: 10 } },
-    yAxis: { type: 'value', name: '汇率(¥/积分)', min: 0,
-             axisLabel: { fontSize: 10,
-               formatter: v => v >= 1
-                 ? Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
-                 : v.toFixed(4) } },
-    series: all.map((l, i) => ({
-      name: l.name, type: 'line', smooth: true, connectNulls: false,
-      symbolSize: 5,
-      itemStyle: { color: P.series[i % P.series.length] },
-      lineStyle: { type: dashFor(l.name) },
-      data: l.data,
-    })),
-  }, true);
-}
-
-// ── 各模型 Token / 积分占比 (WorkBuddy 范围内, 横向双条百分比) ──
-function renderWbCreditShare() {
-  if (!WB_CREDITS_ENABLED) return;
-  const el = document.getElementById('chart-wb-share');
-  if (!el) return;
-  const groups = creditShareGroups(creditFeeRows, filteredCredits);
-  if (!groups.length) { showEmpty(el, '当前筛选无 WorkBuddy 数据'); return; }
-  const totalTokens = groups.reduce((s, g) => s + g.tokens, 0);
-  const totalCredits = groups.reduce((s, g) => s + g.credits, 0);
-  const rows = [...groups].reverse();   // 类目轴 index 0 在最下方 → 反转使 Token 最多的在最上
-  fitChartHeight(el, 'wbShare', rows.length);
-  const chart = getChart('wbShare', el);
-  if (!chart) return;
-  chart.setOption({
-    legend: { bottom: 0 },
-    tooltip: {
-      trigger: 'item', axisPointer: { type: 'shadow' },
-      formatter: p => {
-        const g = rows[p.dataIndex];
-        if (!g) return '';
-        const tp = totalTokens ? (g.tokens / totalTokens * 100).toFixed(2) : '0.00';
-        const cp = totalCredits ? (g.credits / totalCredits * 100).toFixed(2) : '0.00';
-        return '<b>' + g.label + '</b><br>'
-             + 'Tokens: ' + fmtTokens(g.tokens) + ' (' + tp + '%)<br>'
-             + '积分: ' + fmtNum(g.credits) + ' (' + cp + '%)';
-      },
-    },
-    // 类目名为模型名 (可能很长), 左留白按最长名称估算, 避免被裁切
-    grid: { left: Math.min(240, 40 + Math.max(...rows.map(g => String(g.label).length)) * 7 + 16),
-            right: 80, top: 24, bottom: 40 },
-    xAxis: (() => {
-      const maxPct = rows.reduce((m, g) =>
-        Math.max(m, totalTokens ? g.tokens / totalTokens * 100 : 0,
-                     totalCredits ? g.credits / totalCredits * 100 : 0), 0);
-      const a = niceAxis(maxPct);
-      return { type: 'value', max: a.max, interval: a.interval,
-               axisLabel: { formatter: '{value}%', fontSize: 10 } };
-    })(),
-    yAxis: { type: 'category', data: rows.map(g => g.label), axisLabel: { fontSize: 10 } },
-    series: [
-      {
-        name: 'Tokens', type: 'bar',
-        data: rows.map(g => totalTokens ? g.tokens / totalTokens * 100 : 0),
-        itemStyle: { color: P.tokens, borderRadius: [0, 4, 4, 0] },
-        barMaxWidth: 12,
-        label: { show: true, position: 'right', color: P.label,
-                 formatter: p => fmtTokens(rows[p.dataIndex].tokens), fontSize: 10 },
-      },
-      {
-        name: '积分', type: 'bar',
-        data: rows.map(g => totalCredits ? g.credits / totalCredits * 100 : 0),
-        itemStyle: { color: P.cost, borderRadius: [0, 4, 4, 0] },
-        barMaxWidth: 12,
-        label: { show: true, position: 'right', color: P.label,
-                 formatter: p => fmtNum(rows[p.dataIndex].credits), fontSize: 10 },
-      },
-    ],
-  }, true);
 }
 
 // ═══════════════════════════════════════════
@@ -1372,30 +944,17 @@ function applyFilters() {
   const tf = document.getElementById('f-type').value;
   const kw = document.getElementById('f-keyword').value.trim().toLowerCase();
 
-  const matchRow = (r, withType) => {
+  const matchRow = r => {
     if (start && r.bill_start.slice(0, 10) < start) return false;
     if (end && r.bill_start.slice(0, 10) > end) return false;
     if (pf && r.platform !== pf) return false;
     if (pjf && r.project !== pjf) return false;
     if (mf && r.model !== mf) return false;
-    if (withType && tf && r.type !== tf) return false;
+    if (tf && r.type !== tf) return false;
     if (kw && !(r.model + r.project + r.platform + r.type).toLowerCase().includes(kw)) return false;
     return true;
   };
-  // 费用分子 (WorkBuddy 汇率/占比): 不参与类型筛选
-  creditFeeRows = ROWS.filter(r => matchRow(r, false));
-  // 积分分母: 同一套筛选口径, 但积分行没有 type 字段 → 关键词只匹配 model/project/platform
-  filteredCredits = WB_CREDITS.filter(c => {
-    const d = String(c.date || '').slice(0, 10);
-    if (start && d < start) return false;
-    if (end && d > end) return false;
-    if (pf && c.platform !== pf) return false;
-    if (pjf && c.project !== pjf) return false;
-    if (mf && c.model !== mf) return false;
-    if (kw && !((c.model || '') + (c.project || '') + (c.platform || '')).toLowerCase().includes(kw)) return false;
-    return true;
-  });
-  filtered = ROWS.filter(r => matchRow(r, true));
+  filtered = ROWS.filter(matchRow);
   page = 1;
   renderAll();
 }
@@ -1607,7 +1166,6 @@ window.addEventListener('resize', () => {
   renderUsageTrend(); // 图例换行数 / 底部留白随容器宽度变化, 需重算
   renderPlatformUsageTrend();
   renderAvgPrice();
-  renderWbCreditRate();
 });
 
 // ═══════════════════════════════════════════
@@ -1626,13 +1184,6 @@ buildOptions('f-type', 'type');
 // 必须在首次渲染图表之前, 否则图表实例会按默认主题创建
 setTheme(document.documentElement.dataset.theme);
 document.getElementById('btn-theme').addEventListener('click', toggleTheme);
-// WorkBuddy 积分图表开关: 关闭时移除对应卡片 (不留空态区块);
-// 开启时显示卡片 (占比图放在「各平台对比」右侧的空位, 汇率图整行)
-if (WB_CREDITS_ENABLED) {
-  document.querySelectorAll('[data-wb-credits]').forEach(box => { box.style.display = ''; });
-} else {
-  document.querySelectorAll('[data-wb-credits]').forEach(box => box.remove());
-}
 applyPreset('1m');  // 初始默认区间: 近1月
 
 // ═══════════════════════════════════════════
@@ -1648,7 +1199,5 @@ if (typeof window !== 'undefined') {
     projectGroups, callToolGroups, platformGroups,
     niceAxis, fmtPrice, priceCell,
     fmtNum, fmtCost, fmtCost2, fmtTokens, fmtMetric, tokenUnit, tokenAxis,
-    fmtCreditRate, workbuddyTokenRows, workbuddyCreditRows,
-    creditRateLines, creditShareGroups,
   };
 }

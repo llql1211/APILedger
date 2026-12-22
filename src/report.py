@@ -1,12 +1,15 @@
 """
 APILedger - HTML 报告生成器
 
-从数据库提取数据，生成一个自包含的 HTML 报告文件：
-  - 汇总卡片 (随筛选联动)
-  - ECharts 交互图表 (趋势 / 分布, 全部由前端按当前筛选实时重算)
-  - 可筛选 / 排序 / 翻页的数据明细表
+从数据库提取数据，生成自包含的 HTML 报告文件：
+  - 通用账单报告 report.html: 全部平台按 RMB 结算口径 (WorkBuddy 用等价账单),
+    不读取、不展示积分;
+  - WorkBuddy 专题报告 workbuddy_report.html: 仅 WorkBuddy 的 Token / 等价花费 /
+    积分分析, 在开启 --workbuddy-report 时与通用报告一起生成。
+每份报告都包含汇总卡片、ECharts 交互图表与可筛选 / 排序 / 翻页的明细表,
+全部聚合在前端按当前筛选实时重算。
 
-生成单个 .html 文件，用浏览器打开，无需服务器。
+每份报告各生成一个 .html 文件，用浏览器打开，无需服务器。
 数据以 JSON 内嵌在页面中，所有聚合计算在前端完成。
 模板 (report_template.html) 只放 HTML/CSS 与数据占位, 前端逻辑在 report.js,
 生成时注入 __REPORT_JS__ 占位符, 产物仍是单文件。
@@ -18,15 +21,18 @@ import urllib.request
 from typing import Any, Dict, List, Optional
 
 from db import Database
-from credit_db import CreditDatabase, open_existing_credit_db
+from credit_db import CreditDatabase
 from models import UNIT_CALL, normalize_unit
 from paths import (
-    CACHE_DIR, CREDIT_DB_PATH, DATA_DIR, ECHARTS_PATH, PROJECT_MAP_PATH,
-    REPORT_JS_PATH, TEMPLATE_PATH,
+    CACHE_DIR, COMMON_REPORT_JS_PATH, CREDIT_DB_PATH, DATA_DIR, ECHARTS_PATH,
+    PROJECT_MAP_PATH, REPORT_JS_PATH, TEMPLATE_PATH, WORKBUDDY_REPORT_JS_PATH,
+    WORKBUDDY_TEMPLATE_PATH,
 )
 
 # 报告属于用户数据, 与 input/archive/数据库同放 data/, 固定文件名, 重新生成即覆盖
 REPORT_FILENAME = "report.html"
+WORKBUDDY_REPORT_FILENAME = "workbuddy_report.html"
+WORKBUDDY_PLATFORM = "Workbuddy"
 
 ECHARTS_CDN = "https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"
 
@@ -50,7 +56,7 @@ CHART_COLORS_DARK = [
 CSS_VAR_TOKENS = [
     "primary", "accent", "secondary", "bg", "card", "field", "border",
     "text", "muted", "empty", "thead", "hover", "row-hover",
-    "btn2-bg", "btn2-text",
+    "btn2-bg", "btn2-text", "warn",
 ]
 
 THEMES = {
@@ -204,19 +210,17 @@ def _merge_report_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]
 
 
 def _load_workbuddy_credits(
-    credit_db: Optional[CreditDatabase], enabled: bool,
+    credit_db: Optional[CreditDatabase],
     project_map: Optional[Dict[str, Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """
-    读取 WorkBuddy 独立积分库, 输出 DATA.workbuddyCredits:
+    读取 WorkBuddy 独立积分库 (仅供 WorkBuddy 专题报告), 输出 DATA.workbuddyCredits:
       { enabled: bool, records: [{date, platform, project, model, credits, source_file}] }
 
-    enabled=False 时只注入 enabled 标记, 不读也不打开积分库;
     积分库缺失/为空时 records 为空列表, 报告仍可生成。
     日期按需聚合到日 (小时级 time 截断到 YYYY-MM-DD, 同日同模型合并)。
+    只保留 WorkBuddy 平台的积分行; 通用报告不调用本函数, 不读取积分库。
     """
-    if not enabled:
-        return {"enabled": False, "records": []}
     opened_here = False
     if credit_db is None:
         path = CREDIT_DB_PATH
@@ -225,8 +229,6 @@ def _load_workbuddy_credits(
         credit_db = CreditDatabase(path)
         credit_db.connect()
         opened_here = True
-    if credit_db is None:
-        return {"enabled": True, "records": []}
     if project_map is None:
         project_map = _load_project_map()
     try:
@@ -237,6 +239,8 @@ def _load_workbuddy_credits(
 
     merged: Dict[tuple, Dict[str, Any]] = {}
     for r in rows:
+        if r.get("platform", "") != WORKBUDDY_PLATFORM:
+            continue
         date = str(r.get("time", ""))[:10]
         if not date:
             continue
@@ -267,21 +271,14 @@ def _load_workbuddy_credits(
     return {"enabled": True, "records": records}
 
 
-def _build_report_data(
-    db: Database,
-    credit_db: Optional[CreditDatabase] = None,
-    show_workbuddy_credits: bool = False,
-) -> Dict[str, Any]:
-    """
-    从数据库提取报告所需的全部数据。
+def _collect_mapped_records(
+    db: Database, project_map: Dict[str, Optional[str]]
+) -> tuple:
+    """从主库取全量明细, 应用项目映射并重新聚合。
 
-    只输出全量明细 records + 一个全库兜底 summary;
-    所有维度聚合 (趋势 / 平台 / 模型 / 类型) 由前端按筛选结果实时计算。
-    单价不入库, 由前端按 金额/用量 实时折算。
+    返回 (records, mapped_count, hidden_count); 映射后同 key 的明细合并为一条。
     """
     records = db.get_all(order_by="date DESC")
-    project_map = _load_project_map()
-
     raw_records = []
     mapped_count = 0
     hidden_count = 0
@@ -304,9 +301,34 @@ def _build_report_data(
             "unit": normalize_unit(r.get("unit")),
             "source_file": r.get("source_file", ""),
         })
-
     # 映射后重新聚合: 多个原始项目映射到同一展示名时, 同 key 行合并为一条
-    raw_records = _merge_report_records(raw_records)
+    return _merge_report_records(raw_records), mapped_count, hidden_count
+
+
+def _print_project_mapping(
+    project_map: Dict[str, Optional[str]], mapped_count: int, hidden_count: int
+) -> None:
+    if not project_map:
+        return
+    message = (
+        f"  [报告] 已应用项目映射: {len(project_map)} 条规则, "
+        f"影响 {mapped_count} 条记录"
+    )
+    if hidden_count:
+        message += f", 隐藏 {hidden_count} 条记录"
+    print(message, flush=True)
+
+
+def _build_report_data(db: Database) -> Dict[str, Any]:
+    """
+    通用报告数据: 全平台明细 + 汇总; 不读取、不注入积分库。
+
+    只输出全量明细 records + 一个全库兜底 summary;
+    所有维度聚合 (趋势 / 平台 / 模型 / 类型) 由前端按筛选结果实时计算。
+    单价不入库, 由前端按 金额/用量 实时折算。
+    """
+    project_map = _load_project_map()
+    raw_records, mapped_count, hidden_count = _collect_mapped_records(db, project_map)
 
     summary = {
         "record_count": len(raw_records),
@@ -329,21 +351,31 @@ def _build_report_data(
     else:
         summary["date_min"] = summary["date_max"] = ""
 
-    if project_map:
-        message = (
-            f"  [报告] 已应用项目映射: {len(project_map)} 条规则, "
-            f"影响 {mapped_count} 条记录"
-        )
-        if hidden_count:
-            message += f", 隐藏 {hidden_count} 条记录"
-        print(message, flush=True)
+    _print_project_mapping(project_map, mapped_count, hidden_count)
 
+    return {"summary": summary, "records": raw_records}
+
+
+def _build_workbuddy_report_data(
+    db: Database,
+    credit_db: Optional[CreditDatabase] = None,
+) -> Dict[str, Any]:
+    """
+    WorkBuddy 专题报告数据: 仅 WorkBuddy 的 token 明细 + 按日聚合的积分记录。
+
+    项目映射与通用报告一致 (隐藏项目同时从明细和积分中排除)。
+    积分不与 token 明细混存在 records 中 (积分是独立库)。
+    """
+    project_map = _load_project_map()
+    raw_records, _, _ = _collect_mapped_records(db, project_map)
+    wb_records = [
+        r for r in raw_records
+        if r.get("platform") == WORKBUDDY_PLATFORM
+        and normalize_unit(r.get("unit")) != UNIT_CALL
+    ]
     return {
-        "summary": summary,
-        "records": raw_records,
-        "workbuddyCredits": _load_workbuddy_credits(
-            credit_db, show_workbuddy_credits, project_map
-        ),
+        "records": wb_records,
+        "workbuddyCredits": _load_workbuddy_credits(credit_db, project_map),
     }
 
 
@@ -378,27 +410,20 @@ def _echarts_script_tag() -> str:
 # 报告生成
 # ═══════════════════════════════════════════════════
 
-def _load_report_js() -> str:
-    """读取报告前端逻辑 (src/report.js), 用于替换模板的 __REPORT_JS__ 占位符"""
-    with open(REPORT_JS_PATH, "r", encoding="utf-8") as f:
+def _read_text(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as f:
         return f.read()
 
 
-def build_html(
-    db: Database,
-    credit_db: Optional[CreditDatabase] = None,
-    show_workbuddy_credits: bool = False,
+def _render_report_html(
+    template_path: str, page_js_path: str, data: Dict[str, Any]
 ) -> str:
-    """生成完整 HTML 报告字符串"""
-    data = _build_report_data(
-        db, credit_db=credit_db, show_workbuddy_credits=show_workbuddy_credits
-    )
+    """把数据 / 公共 JS / 页面 JS / 主题配色注入模板, 生成单文件自包含 HTML。"""
     echarts_tag = _echarts_script_tag()
-
-    with open(TEMPLATE_PATH, "r", encoding="utf-8") as f:
-        html = f.read()
+    html = _read_text(template_path)
     # 先注入外置 JS, 再替换其余占位符 (JS 内不再有占位符, 顺序仅防误替换)
-    html = html.replace("__REPORT_JS__", _load_report_js())
+    html = html.replace("__REPORT_COMMON_JS__", _read_text(COMMON_REPORT_JS_PATH))
+    html = html.replace("__REPORT_JS__", _read_text(page_js_path))
     html = html.replace("__DATA_JSON__", json.dumps(data, ensure_ascii=False))
     html = html.replace("__CHART_COLORS__", json.dumps(CHART_COLORS, ensure_ascii=False))
     html = html.replace("__CHART_COLORS_DARK__", json.dumps(CHART_COLORS_DARK, ensure_ascii=False))
@@ -409,21 +434,51 @@ def build_html(
     return html
 
 
+def build_html(db: Database) -> str:
+    """生成通用账单报告 HTML (全平台 RMB 口径, 不读取积分库, 不含积分内容)"""
+    return _render_report_html(
+        TEMPLATE_PATH, REPORT_JS_PATH, _build_report_data(db)
+    )
+
+
+def build_workbuddy_html(
+    db: Database,
+    credit_db: Optional[CreditDatabase] = None,
+) -> str:
+    """生成 WorkBuddy 专题报告 HTML"""
+    return _render_report_html(
+        WORKBUDDY_TEMPLATE_PATH, WORKBUDDY_REPORT_JS_PATH,
+        _build_workbuddy_report_data(db, credit_db=credit_db),
+    )
+
+
 def export_report(
     db: Database,
     output_path: str = "",
-    credit_db: Optional[CreditDatabase] = None,
-    show_workbuddy_credits: bool = False,
 ) -> str:
     """
-    生成报告文件并写入磁盘, 返回文件绝对路径。
+    生成通用账单报告文件并写入磁盘, 返回文件绝对路径。
     默认写到 data/report.html (固定文件名, 重新生成即覆盖)。
     """
     os.makedirs(DATA_DIR, exist_ok=True)
     path = output_path or os.path.join(DATA_DIR, REPORT_FILENAME)
     with open(path, "w", encoding="utf-8") as f:
-        f.write(build_html(
-            db, credit_db=credit_db,
-            show_workbuddy_credits=show_workbuddy_credits,
-        ))
+        f.write(build_html(db))
+    return os.path.abspath(path)
+
+
+def export_workbuddy_report(
+    db: Database,
+    output_path: str = "",
+    credit_db: Optional[CreditDatabase] = None,
+) -> str:
+    """
+    生成 WorkBuddy 专题报告文件并写入磁盘, 返回文件绝对路径。
+    默认写到 data/workbuddy_report.html (固定文件名, 重新生成即覆盖)。
+    仅在开启 WorkBuddy 专题报告时调用; 通用报告不会读取积分库。
+    """
+    os.makedirs(DATA_DIR, exist_ok=True)
+    path = output_path or os.path.join(DATA_DIR, WORKBUDDY_REPORT_FILENAME)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(build_workbuddy_html(db, credit_db=credit_db))
     return os.path.abspath(path)

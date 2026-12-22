@@ -553,6 +553,10 @@ class TestComputedPriceDisplay:
         assert html.index('<div class="table-wrap">') < html.index(
             '<h3 class="table-title">历史记录</h3>'
         )
+        assert html.index('id="table-count"') < html.index('class="table-note"') < html.index(
+            'id="btn-prev"'
+        )
+        assert 'class="table-meta"' not in html
 
 
 class TestTokenUsageDisplay:
@@ -684,6 +688,7 @@ class TestWorkbuddyReport:
             assert f'id="{cid}"' in html
         for tid in ("tabs-wb-gran", "tabs-wb-stack", "tabs-wb-usage"):
             assert f'id="{tid}"' in html
+        assert 'id="f-keyword"' in html
         assert '<button data-g="日" class="active">日</button>' in html
         assert 'data-k="credit_price"' in html
         assert 'data-k="credit_rate"' in html
@@ -693,8 +698,14 @@ class TestWorkbuddyReport:
         assert html.index('<div class="table-wrap">') < html.index(
             '<h3 class="table-title">历史记录</h3>'
         )
+        assert html.index('id="table-count"') < html.index('class="table-note"') < html.index(
+            'id="btn-prev"'
+        )
+        assert 'class="table-meta"' not in html
         assert 'color: inherit; font-weight: 600' in html
         assert '<span style="color:var(--warn);">「数据异常」</span>' not in html
+        assert "积分单价 &lt;10 保留 2 位" not in html
+        assert "末列按「模型×天」合并显示汇率" not in html
         assert "__REPORT_COMMON_JS__" not in html
         assert "__REPORT_JS__" not in html
         assert "__BILL_LAST_UPDATED__" not in html

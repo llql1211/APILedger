@@ -827,6 +827,9 @@ function applyFilters() {
   const end = document.getElementById('f-end').value;
   const pjf = document.getElementById('f-project').value;
   const mf = document.getElementById('f-model').value;
+  const kw = document.getElementById('f-keyword').value.trim().toLowerCase();
+  const matchKeyword = r => !kw
+    || (String(r.model || '') + ' ' + String(r.project || '')).toLowerCase().includes(kw);
 
   filtered = ROWS.filter(r => {
     const d = wbDate(r.bill_start);
@@ -834,6 +837,7 @@ function applyFilters() {
     if (end && d > end) return false;
     if (pjf && r.project !== pjf) return false;
     if (mf && r.model !== mf) return false;
+    if (!matchKeyword(r)) return false;
     return true;
   });
   filteredCredits = WB_CREDITS.filter(c => {
@@ -842,6 +846,7 @@ function applyFilters() {
     if (end && d > end) return false;
     if (pjf && c.project !== pjf) return false;
     if (mf && c.model !== mf) return false;
+    if (!matchKeyword(c)) return false;
     return true;
   });
   page = 1;
@@ -849,6 +854,7 @@ function applyFilters() {
 }
 
 function resetFilters() {
+  document.getElementById('f-keyword').value = '';
   ['f-project', 'f-model'].forEach(id => {
     const s = document.getElementById(id); s.selectedIndex = 0;
   });
@@ -1038,6 +1044,9 @@ document.querySelectorAll('#quick-presets .preset').forEach(btn => {
     if (id === 'f-start' || id === 'f-end') markPreset(null);
     applyFilters();
   });
+});
+document.getElementById('f-keyword').addEventListener('keydown', e => {
+  if (e.key === 'Enter') applyFilters();
 });
 document.getElementById('btn-apply').addEventListener('click', applyFilters);
 document.getElementById('btn-reset').addEventListener('click', resetFilters);

@@ -618,6 +618,26 @@ ok(histThird.length === 3 && thirdCredits.join('|') === '0.34|0.33|0.33'
    '手造数据: 尾差用最大余数法补齐 (1.00 三等分 → 0.34/0.33/0.33, 合计仍 1.00)',
    [JSON.stringify(histThird.map(r => r.credits))]);
 
+// ── 关键词筛选: 同时作用于 Token 与积分, 匹配模型 / 项目 ──
+const bothModel = [...new Set(wbRows.map(r => r.model))]
+  .find(m => wbCreds.some(c => c.model === m));
+if (bothModel) {
+  const kwEnv = makeEnv();
+  kwEnv.getEl('f-keyword').value = bothModel;
+  const kwRes = runReport(kwEnv,
+    'filtered = ROWS; filteredCredits = WB_CREDITS;'
+    + ' document.getElementById("f-start").value = "";'
+    + ' document.getElementById("f-end").value = ""; applyFilters();'
+    + ' return { rows: filtered, credits: filteredCredits };');
+  ok(kwRes.rows.length > 0 && kwRes.credits.length > 0
+     && kwRes.rows.every(r => `${r.model || ''} ${r.project || ''}`.toLowerCase().includes(bothModel.toLowerCase()))
+     && kwRes.credits.every(c => `${c.model || ''} ${c.project || ''}`.toLowerCase().includes(bothModel.toLowerCase())),
+     '关键词筛选同时作用于 Token 与积分记录 (匹配模型 / 项目)',
+     [`rows=${kwRes.rows.length}, credits=${kwRes.credits.length}`]);
+} else {
+  console.log('     --  无同时含 Token 与积分的模型, 跳过关键词筛选检查');
+}
+
 // ── 空态: 不抛异常, 给出提示 ──
 const emptyEnv = makeEnv();
 let emptyErr = null;

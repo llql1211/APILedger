@@ -17,8 +17,8 @@
   - 未配置单价的模型无法拆分输入, 直接跳过 (不猜测换算口径)。
   - 金额以账单「消费 CNY」为准; 各类型金额按单价权重分配,
     合计与账单消费一致。
-  - 平台默认 Reverix; 只计入密钥名称为「某人的dsh」的记录并映射为项目 dsh,
-    其他密钥 (如「ji」) 跳过; 状态为错误 / Error 的行跳过。
+  - 平台默认 Reverix; 项目取「密钥名称」; 状态为错误 / Error 的行跳过。
+    密钥 (项目) 的展示名映射与隐藏由报告层的 data/project_map.json 负责。
   - 原始导出文件名形如 usage-logs.xlsx, prepare_input 按表头识别后
     重命名为 reverix_<起>_<止>.csv。
 """
@@ -51,11 +51,6 @@ COMPUTED = {}
 MODEL_MAP = {
     "gpt-6.3-astra": "GPT-6.3-Astra",
     "deepseek-flash": "DeepSeek-V4.1-Flash-1214",
-}
-
-# 只导入指定密钥 (原始项目名) 的记录, 并映射为报告项目名; 其他项目跳过
-PROJECT_MAP = {
-    "某人的dsh": "dsh",
 }
 
 # 标准计费类型
@@ -163,11 +158,6 @@ def parse_row(raw_row: dict, mapped_row: dict):
     if _is_error(raw_row.get(STATUS_COLUMN)):
         return None
 
-    raw_project = str(mapped_row.get("project", "")).strip()
-    project = PROJECT_MAP.get(raw_project)
-    if project is None:
-        return None  # 只计入指定密钥 (某人的dsh → dsh), 其他项目 (如 ji) 跳过
-
     model = str(mapped_row.get("model") or "").strip()
     prices = MODEL_PRICES.get(model)
     if not prices:
@@ -181,7 +171,7 @@ def parse_row(raw_row: dict, mapped_row: dict):
     cost = _to_float(mapped_row.get("cost", raw_row.get(COST_COLUMN)))
     mapped_row["cost"] = cost
     mapped_row["model"] = model
-    mapped_row["project"] = project
+    mapped_row["project"] = str(mapped_row.get("project", "")).strip()
 
     date = normalize_bill_date(mapped_row.get("bill_start"))
     if date:

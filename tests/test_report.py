@@ -344,11 +344,69 @@ class TestProjectMap:
         map_path.write_text(
             json.dumps({
                 " a ": " b ", "bad": 1, "": "x", "empty": " ",
+                "gone": None,
                 "_comment": "说明", "_example": {"raw": "展示"},
             }, ensure_ascii=False),
             encoding="utf-8",
         )
-        assert _load_project_map(str(map_path)) == {"a": "b"}
+        assert _load_project_map(str(map_path)) == {"a": "b", "gone": None}
+
+    def test_project_map_null_hides_records(self, seeded_db, tmp_path, monkeypatch):
+        """值为 null 时隐藏该项目: 明细与汇总都不包含它"""
+        import report as report_module
+
+        map_path = tmp_path / "project_map.json"
+        map_path.write_text(
+            json.dumps({"vscode": None}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(report_module, "PROJECT_MAP_PATH", str(map_path))
+        data = json.loads(_extract_data(build_html(seeded_db)))
+        assert len(data["records"]) == 1
+        assert data["records"][0]["project"] == "prod"
+        assert data["summary"]["record_count"] == 1
+        assert data["summary"]["total_tokens"] == 2000
+        assert data["summary"]["total_cost"] == pytest.approx(1.41)
+
+    def test_project_map_null_hides_workbuddy_credits(self, tmp_path, monkeypatch):
+        """隐藏项目时 WorkBuddy 积分记录也一并排除"""
+        import report as report_module
+        from credit_db import CreditDatabase
+
+        db = Database(str(tmp_path / "hide.db"))
+        db.connect()
+        db.upsert_batch([
+            {"bill_start": "2026-12-20", "platform": "Workbuddy", "project": "keep",
+             "model": "M", "type": "输入", "tokens": 100, "cost": 1.0,
+             "source_file": "a.csv"},
+            {"bill_start": "2026-12-20", "platform": "Workbuddy", "project": "hide",
+             "model": "M", "type": "输入", "tokens": 200, "cost": 2.0,
+             "source_file": "a.csv"},
+        ])
+        cdb = CreditDatabase(str(tmp_path / "hide_credit.db"))
+        cdb.connect()
+        cdb.merge_import([
+            {"time": "2026-12-20T10:00", "platform": "Workbuddy", "project": "keep",
+             "model": "M", "credits": 10.0, "source_file": "a.csv"},
+            {"time": "2026-12-20T10:00", "platform": "Workbuddy", "project": "hide",
+             "model": "M", "credits": 20.0, "source_file": "a.csv"},
+        ])
+        try:
+            map_path = tmp_path / "project_map.json"
+            map_path.write_text(
+                json.dumps({"hide": None}, ensure_ascii=False), encoding="utf-8"
+            )
+            monkeypatch.setattr(report_module, "PROJECT_MAP_PATH", str(map_path))
+            data = json.loads(_extract_data(build_html(
+                db, credit_db=cdb, show_workbuddy_credits=True
+            )))
+            assert {r["project"] for r in data["records"]} == {"keep"}
+            credits = data["workbuddyCredits"]["records"]
+            assert {c["project"] for c in credits} == {"keep"}
+            assert credits[0]["credits"] == pytest.approx(10.0)
+        finally:
+            cdb.close()
+            db.close()
 
     def test_example_project_map_is_valid_and_comment_only(self):
         from paths import PROJECT_ROOT

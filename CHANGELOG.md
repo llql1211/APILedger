@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 新增 `pixi run report`（`--report-only`）：仅根据现有数据库重新生成报告，不导入账单、不重建数据库
 - 「模型均价变化趋势」图纵轴支持线性 / 对数刻度切换（默认线性）
 - 支持在 `data/project_map.json` 中自定义项目映射（原始项目名 → 报告展示名），生成报告时合并展示，不改动数据库
+- `data/project_map.json` 支持将原始项目映射为 `null` 以隐藏该项目（不显示、不计入汇总 / 图表 / 筛选 / WorkBuddy 积分记录，数据库原始数据保留）
 - 新增入库示例模板 `data/project_map.example.json`，个人映射文件 `data/project_map.json` 不入库
 - 新增「项目 Token / 费用排序」图，展示项目 Token 与费用两根横向条，按 Token 降序排列
 - 新增「按次调用工具 费用 / 次数排序」图，展示各调用工具费用与次数两根横向条，按费用降序排列
@@ -53,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ### Fixed
 - 修复 Workbuddy 账单在只提供部分单价列（如上游只输出缓存输入 / 输入 / 输出单价、无缓存写入单价）时整体回退参考比例、导致明细表单价与账单实际单价不符的问题：现在只要求 token 大于 0 的类型具备单价，缺少所需单价或单价为空时才回退等价账单分摊
 - 修复「每日模型用量变化趋势」只显示前 15 个模型的问题：现在展示当前筛选下的全部模型（「每日平台用量变化趋势」同样不再截断）
-- 修复 Reverix 密钥过滤与模型映射：只计入密钥名称为「某人的dsh」的记录并映射为项目 `dsh`，不计入 `ji` 等其他密钥，状态为「错误 / Error」的行仍不计入；新增 `deepseek-flash` → `DeepSeek-V4.1-Flash-1214` 映射及对应单价（0.02 / 1 / 4 元/百万 tokens）
+- 修复 Reverix 模型映射：新增 `deepseek-flash` → `DeepSeek-V4.1-Flash-1214` 映射及对应单价（0.02 / 1 / 4 元/百万 tokens）；项目仍取原始密钥名称，密钥的映射与隐藏由 `data/project_map.json` 负责
 - 修复「模型 Token / 费用对比」与「模型 Token / 费用构成对比」并排时左侧图仅按自身模型数定高、内容挤在上半部分的问题：两张图现在取相同的类目行数定高，行距同步拉伸
 - 修复自定义项目映射把多个原始项目归到同一展示名后，历史记录明细表仍保留多条同日期 / 平台 / 模型 / 类型的重复行、费用未合并完全的问题；现在映射后按报告 key 重新聚合 Tokens 与费用并合并来源文件，记录数同步按合并后的条数统计
 - 修复「模型均价变化趋势」「每日模型用量 / 平台用量变化趋势」图底部斜体日期标签与平铺图例重叠的问题：按图例文字实际宽度估算换行数，并为日期标签预留足够高度

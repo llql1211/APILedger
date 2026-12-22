@@ -125,12 +125,13 @@ def _chart_palettes() -> Dict[str, Dict[str, Any]]:
 # 自定义项目映射 (data/project_map.json)
 # ═══════════════════════════════════════════════════
 
-def _load_project_map(path: str = "") -> Dict[str, str]:
+def _load_project_map(path: str = "") -> Dict[str, Optional[str]]:
     """
-    读取用户自定义项目映射: 原始项目名 -> 报告展示名。
+    读取用户自定义项目映射: 原始项目名 -> 报告展示名, 或 None (隐藏该项目)。
 
     文件不存在返回空映射; 文件格式错误或含非法条目时打印提示并忽略,
     不影响报告生成。映射只作用于报告展示层, 不修改数据库中的原始项目名。
+    值写 JSON null 表示隐藏该原始项目的全部记录 (不显示、不计入汇总)。
     """
     path = path or PROJECT_MAP_PATH
     if not os.path.isfile(path):
@@ -145,13 +146,18 @@ def _load_project_map(path: str = "") -> Dict[str, str]:
         print("  [报告] 项目映射格式应为 JSON 对象 {原始项目: 展示项目}, 已忽略", flush=True)
         return {}
 
-    mapping: Dict[str, str] = {}
+    mapping: Dict[str, Optional[str]] = {}
     for key, value in raw.items():
         # 以下划线开头的键视为注释/示例 (JSON 不支持注释), 不参与映射
         if isinstance(key, str) and key.strip().startswith("_"):
             continue
-        if isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip():
-            mapping[key.strip()] = value.strip()
+        if isinstance(key, str) and key.strip():
+            if value is None:
+                mapping[key.strip()] = None       # null = 隐藏该原始项目
+            elif isinstance(value, str) and value.strip():
+                mapping[key.strip()] = value.strip()
+            else:
+                print(f"  [报告] 忽略无效项目映射项: {key!r} -> {value!r}", flush=True)
         else:
             print(f"  [报告] 忽略无效项目映射项: {key!r} -> {value!r}", flush=True)
     return mapping
@@ -199,7 +205,7 @@ def _merge_report_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]
 
 def _load_workbuddy_credits(
     credit_db: Optional[CreditDatabase], enabled: bool,
-    project_map: Optional[Dict[str, str]] = None,
+    project_map: Optional[Dict[str, Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """
     读取 WorkBuddy 独立积分库, 输出 DATA.workbuddyCredits:
@@ -236,6 +242,8 @@ def _load_workbuddy_credits(
             continue
         raw_project = r.get("project", "")
         project = project_map.get(raw_project, raw_project)
+        if project is None:
+            continue  # 项目被 null 隐藏: 积分记录也不进入报告
         key = (date, r.get("platform", ""), project, r.get("model", ""))
         existing = merged.get(key)
         if existing is None:
@@ -276,9 +284,13 @@ def _build_report_data(
 
     raw_records = []
     mapped_count = 0
+    hidden_count = 0
     for r in records:
         raw_project = r.get("project", "")
         project = project_map.get(raw_project, raw_project)
+        if project is None:
+            hidden_count += 1
+            continue
         if project != raw_project:
             mapped_count += 1
         raw_records.append({
@@ -318,10 +330,13 @@ def _build_report_data(
         summary["date_min"] = summary["date_max"] = ""
 
     if project_map:
-        print(
-            f"  [报告] 已应用项目映射: {len(project_map)} 条规则, 影响 {mapped_count} 条记录",
-            flush=True,
+        message = (
+            f"  [报告] 已应用项目映射: {len(project_map)} 条规则, "
+            f"影响 {mapped_count} 条记录"
         )
+        if hidden_count:
+            message += f", 隐藏 {hidden_count} 条记录"
+        print(message, flush=True)
 
     return {
         "summary": summary,

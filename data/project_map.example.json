@@ -1,7 +1,8 @@
 {
-  "_comment": "项目映射示例（本文件入库，仅作模板；个人配置请复制为同目录的 project_map.json，后者不入库）。键是账单中的原始项目名，值是报告中显示的项目名；多个原始项目可以映射到同一个展示名。在顶层添加映射，例如 \"raw-project-a\": \"项目A\"。以 _ 开头的键只作注释/示例，不会被应用。修改后运行 pixi run report 生效。",
+  "_comment": "项目映射示例（本文件入库，仅作模板；个人配置请复制为同目录的 project_map.json，后者不入库）。键是账单中的原始项目名，值是报告中显示的项目名；多个原始项目可以映射到同一个展示名；值设为 null 表示隐藏该原始项目的全部记录（不显示、不计入汇总与图表）。在顶层添加映射，例如 \"raw-project-a\": \"项目A\"、\"raw-project-c\": null。以 _ 开头的键只作注释/示例，不会被应用。修改后运行 pixi run report 生效。",
   "_example": {
     "raw-project-a": "项目A",
-    "raw-project-b": "项目A"
+    "raw-project-b": "项目A",
+    "raw-project-c": null
   }
 }

@@ -27,7 +27,7 @@ COST_COL = "消费 CNY"
 
 def make_row(model="gpt-6.3-astra", inp="150000", out="1000", cost="0.126000",
              when="2026-12-17 23:00:00", status="成功 / Success",
-             project="某人的dsh"):
+             project="dsh"):
     return {
         TIME_COL: when,
         STATUS_COL: status,
@@ -118,13 +118,8 @@ class TestParseRow:
         assert parse(reverix, make_row(inp="0", out="0", cost="0")) is None
 
     def test_project_trimmed(self, reverix):
-        rows = parse(reverix, make_row(project="  某人的dsh  "))
-        assert rows and all(r["project"] == "dsh" for r in rows)
-
-    def test_other_project_skipped(self, reverix):
-        """只计入密钥名称为「某人的dsh」的记录, ji 等其他密钥跳过"""
-        assert parse(reverix, make_row(project="ji")) is None
-        assert parse(reverix, make_row(project="其他密钥")) is None
+        row = parse(reverix, make_row(project="  某人的dsh  "))[0]
+        assert row["project"] == "某人的dsh"
 
     def test_deepseek_flash_mapped_and_split(self, reverix):
         """deepseek-flash 按 0.02 / 1 / 4 拆分, 模型映射为 DeepSeek-V4.1-Flash-1214"""
@@ -157,9 +152,6 @@ class TestPresetContract:
             "gpt-6.3-astra": {"缓存输入": 0.105, "输入": 2.1, "输出": 10.5},
             "deepseek-flash": {"缓存输入": 0.02, "输入": 1.0, "输出": 4.0},
         }
-
-    def test_project_map(self, reverix):
-        assert reverix.PROJECT_MAP == {"某人的dsh": "dsh"}
 
     def test_detect_on_canonical_filename(self):
         mod = detect_preset(
@@ -256,20 +248,22 @@ class TestEndToEnd:
         assert records
         assert all(r["model"] == "GPT-6.3-Astra" for r in records)
 
-    def test_deepseek_and_ji_filter_end_to_end(self, tmp_path):
-        """deepseek-flash 映射为展示名; ji 密钥记录不计入"""
+    def test_deepseek_map_and_project_passthrough_end_to_end(self, tmp_path):
+        """deepseek-flash 映射为展示名; 项目原样取密钥名称 (隐藏由 project_map 负责)"""
         from importer import parse_records_from_file
 
         path = tmp_path / "reverix_2026-12-17_2026-12-17.csv"
         pd.DataFrame([
             make_row(model="deepseek-flash", inp="150000", out="1000",
-                     cost="0.056000"),
+                     cost="0.056000", project="某人的dsh"),
             make_row(model="gpt-6.3-astra", project="ji",
                      inp="150000", out="1000", cost="0.126000"),
         ], columns=HEADERS).to_csv(path, index=False, encoding="utf-8-sig")
 
         records = parse_records_from_file(str(path))
         assert records
-        assert all(r["project"] == "dsh" for r in records)
-        assert all(r["model"] == "DeepSeek-V4.1-Flash-1214" for r in records)
-        assert sum(r["cost"] for r in records) == pytest.approx(0.056)
+        assert {r["project"] for r in records} == {"某人的dsh", "ji"}
+        assert {r["model"] for r in records} == {
+            "DeepSeek-V4.1-Flash-1214", "GPT-6.3-Astra",
+        }
+        assert sum(r["cost"] for r in records) == pytest.approx(0.182)

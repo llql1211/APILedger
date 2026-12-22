@@ -264,7 +264,7 @@ function typeStackGroups(rowsArg) {
 
 // 每日 × 分组用量: [{ label, tokenTotal, costTotal, daily: Map(date -> {tokens, cost}) }]
 // 口径与 typeStackGroups 一致 (排除按次计费行); 顺序固定按 token 总量降序, 切到费用也不重排;
-// Top-15 也按 token 取。labelOf 决定按什么分组 (平台·模型 / 平台)。
+// 不截断分组数 (全部模型 / 平台都进入趋势图)。labelOf 决定按什么分组 (平台·模型 / 平台)。
 function dailyUsageGroupsBy(rowsArg, labelOf) {
   const map = new Map();
   const rows = [...(rowsArg || filtered)].filter(r => !isCallRow(r));
@@ -287,8 +287,7 @@ function dailyUsageGroupsBy(rowsArg, labelOf) {
   }
   return [...map.values()]
     .filter(g => g.tokenTotal > 0 || g.costTotal > 0)
-    .sort((a, b) => b.tokenTotal - a.tokenTotal || b.costTotal - a.costTotal)
-    .slice(0, 15);
+    .sort((a, b) => b.tokenTotal - a.tokenTotal || b.costTotal - a.costTotal);
 }
 
 // 每日 × 平台·模型用量 (用于「每日模型用量变化趋势」), 同模型跨平台分列

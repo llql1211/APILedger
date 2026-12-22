@@ -8,7 +8,7 @@
  *         2. 浅色/暗色两套主题都注册了不透明画布背景, 且同一轮渲染里各图同主题
  *         3. 切到暗色后: 使用暗色画布 + 暗色系列配色, option 里不残留浅色硬编码
  *         4. 趋势图: 费用为柱状, Tokens 为曲线; 有按次计费行时多一条"按次调用"曲线
- *         5. 每日用量: 按日堆叠柱, 模型固定按总 Token 排名 (与构成对比一致, 多的在下),
+ *         5. 每日用量: 按日堆叠柱, 模型展示全部并按总 Token 排名 (前 N 名与构成对比一致, 多的在下),
  *            切费用不重排, 两种指标的堆叠合计均与明细一致; 图例悬停灰显联动不被 hoverLayer 优化关闭;
  *            每日平台用量同口径 (按平台汇总, Token/费用切换, 切费用不重排)
  *         6. 均价曲线每个点都等于当日该模型 费用/用量 折算均价, 且不含按次计费行
@@ -369,8 +369,9 @@ if (!ROWS.length) {
        [totals.map(v => Number(v).toFixed(2)).join(' ≥ ')]);
     const stackLabels = [...((env.options['chart-stack'] || {}).yAxis || {}).data || []].reverse();
     usageLabels = usageOpt.series.map(s => s.name);
-    ok(usageLabels.join('|') === stackLabels.join('|'),
-       '模型顺序与「模型 Token / 费用构成对比」一致 (按总 Token 排名)',
+    ok(usageLabels.length >= stackLabels.length
+       && stackLabels.every((name, i) => usageLabels[i] === name),
+       '每日用量展示全部模型, 前 N 名顺序与「模型 Token / 费用构成对比」一致 (按总 Token 排名)',
        [`每日用量: ${usageLabels.join(', ')}`, `构成对比: ${stackLabels.join(', ')}`]);
     const modelOk = usageOpt.series.every(s => {
       const want = sum((rowsByLabel.get(s.name) || []).map(r => r.tokens));
@@ -438,8 +439,7 @@ if (!ROWS.length) {
       .map(([name, rows]) => ({ name,
         tokens: sum(rows.map(r => r.tokens)), cost: sum(rows.map(r => r.cost)) }))
       .filter(g => g.tokens > 0 || g.cost > 0)
-      .sort((a, b) => b.tokens - a.tokens || b.cost - a.cost)
-      .slice(0, 15);
+      .sort((a, b) => b.tokens - a.tokens || b.cost - a.cost);
     platformLabels = platformOpt.series.map(s => s.name);
     ok(platformLabels.join('|') === wantPlatforms.map(g => g.name).join('|'),
        '每日平台用量按平台汇总且顺序固定按总 Token 排名',
@@ -763,6 +763,13 @@ if (T) {
      'dailyUsageGroups 顺序只按 token, 不随费用变化',
      [JSON.stringify(sameOrder.map(g => ({ label: g.label, total: g.tokenTotal,
        cost: g.costTotal })))]);
+  const manyModels = Array.from({ length: 20 }, (_, i) => ({
+    bill_start: '2026-08-01', platform: 'P', model: 'M' + i,
+    tokens: 1000 - i, cost: 1,
+  }));
+  ok(T.dailyUsageGroups(manyModels).length === 20,
+     'dailyUsageGroups 不截断为前 15 个模型',
+     [`实际分组数: ${T.dailyUsageGroups(manyModels).length}`]);
 
   const byPlatform = T.dailyPlatformUsageGroups([
     { bill_start: '2026-08-01', platform: 'P', model: 'A', tokens: 100, cost: 10 },

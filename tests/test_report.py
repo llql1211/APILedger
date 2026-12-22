@@ -197,6 +197,14 @@ class TestBuildHtml:
         assert '<button data-m="cost">费用</button>' in html
         assert html.index('id="chart-usage"') < html.index('id="chart-price"')
 
+    def test_daily_usage_groups_not_limited_to_top15(self):
+        """每日模型 / 平台用量趋势展示全部分组, 不再截断为前 15 个"""
+        with open(REPORT_JS_PATH, encoding="utf-8") as f:
+            js = f.read()
+        start = js.index("function dailyUsageGroupsBy")
+        end = js.index("// 每日 × 平台·模型用量", start)
+        assert ".slice(0, 15)" not in js[start:end]
+
     def test_daily_platform_usage_chart_wired(self, seeded_db):
         """每日平台用量: 位于每日模型用量下方, 同样支持 Token/费用切换"""
         html = build_html(seeded_db)

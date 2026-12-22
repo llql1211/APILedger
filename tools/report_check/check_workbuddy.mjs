@@ -10,6 +10,7 @@
  *   - 有积分无 Token 记录 → 数据异常 (计入总积分, 不参与汇率 / 积分单价 / Token 构成);
  *   - 账单积分是整行合计 → 明细表按各类型等价金额比例分摊积分 (保留 2 位小数,
  *     尾差按最大余数法补齐, 不写 "合计" 行); 积分单价 = 该类型分摊积分 ÷ 该类型 Token。
+ *   - 明细表最后一列为 模型×天 合并汇率列: 1 积分 = 当日等价费用 ÷ 当日积分。
  *
  * 用法: pixi run check-workbuddy-report
  *       node tools/report_check/check_workbuddy.mjs <workbuddy_report.html 路径>
@@ -487,6 +488,13 @@ for (const k of indepKeys) {
   } else {
     histBad.push(`${k.date} ${k.model}: 无 Token 且无正积分却有表格行`);
   }
+  const wantRate = k.tokens > 0 && k.credits > 0 ? k.cost / k.credits : null;
+  for (const r of keyRows) {
+    if (wantRate == null ? r.credit_rate != null
+      : (r.credit_rate == null || !near(r.credit_rate, wantRate, 1e-9))) {
+      histBad.push(`${k.date} ${k.model}/${r.type}: 汇率 ${r.credit_rate} vs ${wantRate}`);
+    }
+  }
 }
 ok(histBad.length === 0,
    `历史记录 ${history.length} 行 (无合计行): 类型明细 tokens/费用守恒, 积分按等价金额比例分摊、2 位小数、合计一致`,
@@ -503,6 +511,34 @@ ok(sortedByCostDesc.every((r, i) => i === 0
 const sortedByDateDesc = T.sortWbTableRows(history, 'date', -1);
 ok(sortedByDateDesc.every((r, i) => i === 0 || r.date <= sortedByDateDesc[i - 1].date),
    '表格可按日期降序排序');
+ok(history.every((r, i) => i === 0
+   || r.date > history[i - 1].date
+   || (r.date === history[i - 1].date
+       && String(r.model).localeCompare(String(history[i - 1].model), 'zh-CN') >= 0)),
+   '历史记录默认按日期由早到晚排序 (同一天按模型)');
+ok(T.fmtCreditPrice(1.2345) === '1.23' && T.fmtCreditPrice(2) === '2.00'
+   && T.fmtCreditPrice(35.24) === '35.2' && T.fmtCreditPrice(0) === '0.00',
+   '积分单价按量级保留小数位 (<10 两位, ≥10 一位: 1.2345 → 1.23, 35.24 → 35.2)');
+const rateSpans = T.wbRateRowSpans(history);
+const rateSpanBad = [];
+for (let i = 0; i < history.length;) {
+  let end = i + 1;
+  while (end < history.length
+    && history[end].date === history[i].date
+    && history[end].model === history[i].model) end++;
+  if (rateSpans[i] !== end - i) {
+    rateSpanBad.push(`${history[i].date} ${history[i].model}: span ${rateSpans[i]} vs ${end - i}`);
+  }
+  for (let j = i + 1; j < end; j++) {
+    if (rateSpans[j] !== 0) {
+      rateSpanBad.push(`${history[j].date} ${history[j].model}: 非组首行 span 应为 0`);
+    }
+  }
+  i = end;
+}
+ok(rateSpanBad.length === 0 && history.length > 0,
+   '汇率列按 模型×天 连续行合并 (组首行 rowspan = 组内行数, 其余行 span 为 0)',
+   rateSpanBad);
 
 // ── 免费 / 数据异常 / 范围: 手造数据的纯函数校验 ──
 const rowsH = [

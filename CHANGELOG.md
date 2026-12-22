@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [未发布]
 
 ### Added
+- WorkBuddy 专题报告历史记录新增「汇率(1积分=¥)」列：按「模型×天」合并单元格（通常跨缓存输入 / 输入 / 输出 3 行），显示该模型该天的 `当日等价费用 ÷ 当日积分`；免费模型与数据异常显示 `—`
 - 新增 WorkBuddy 积分独立库 `data/workbuddy_credit.db`：按 `(time, platform, project, model)` 存小时级积分（报告按日聚合），与主库同样的替换 / 合并与幂等语义；`--rebuild` 同步清空重建
 - 新增 WorkBuddy 积分专题报告 `data/workbuddy_report.html`（由 `--workbuddy-report` 控制，默认关闭；`pixi run start` / `report` / `rebuild` 任务默认带上；旧参数 `--show-workbuddy-credits` 保留为兼容别名）：每日总用量（等价花费柱状 + Tokens 与积分曲线，日 / 周 / 月切换）、模型总 Token / 等价花费 / 积分、模型 Token / 费用 / 积分构成、各模型积分汇率变化趋势（tooltip 显示 4 位小数 ￥/积分与费用 / 积分）、每日模型用量变化趋势，以及按（日 × 模型 × 类型）的历史记录表格（含单价与积分单价）；有 Token 无积分按免费处理，有积分无 Token 标为数据异常；表格不写「合计」行，积分按等价金额比例分摊到各 Token 类型（保留 2 位小数，最大余数法补尾差）
 - 新增报告公共前端脚本 `src/report_common.js` 与专题报告脚本 / 模板 `src/workbuddy_report.js` / `src/workbuddy_report_template.html`；`pixi run check-workbuddy-report` 提供专题报告数据口径校验
@@ -39,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 新增「每日平台用量变化趋势」图，在「每日模型用量变化趋势」下方按平台展示每日 Token / 费用堆叠柱形趋势
 
 ### Changed
+- WorkBuddy 专题报告历史记录默认改为按日期由早到晚排序，积分单价（积分/M）按量级自适应保留小数位（小于 10 保留 2 位，其余保留 1 位）
 - 通用报告 `data/report.html` 不再包含任何积分数据 / 图表 / 文案，也不读取 `data/workbuddy_credit.db`；积分内容全部改由 WorkBuddy 专题报告展示
 - Workbuddy 费用口径改为「等价账单」：不再使用 1 积分 = 0.03 元折算，不再内置 WorkBuddy 单价表或按积分反推费用
 - 导入失败时不再提前归档文件：`pixi run start` 中 `data/input/` 内的文件留在原处，指定路径的原文件保持原位且不产生归档副本；`--rebuild` 中导入失败的归档文件退回 `data/input/` 待处理

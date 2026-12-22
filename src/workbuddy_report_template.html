@@ -82,6 +82,8 @@
   tr:hover { background: var(--row-hover); }
   tr.anomaly-row { background: var(--hover); }
   tr.anomaly-row td:nth-child(3) { color: var(--warn); font-weight: 600; }
+  td.rate-cell { vertical-align: middle; text-align: center; color: var(--accent); font-weight: 600; }
+  td.rate-cell.muted-cell { color: var(--muted); font-weight: normal; }
   .table-meta { padding: 10px 14px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
   .pagination { display: flex; gap: 6px; align-items: center; }
   .pagination button { padding: 4px 12px; border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 5px; cursor: pointer; font-size: 12px; }
@@ -176,7 +178,7 @@
   <!-- 明细表 -->
   <h3 class="table-title">历史记录</h3>
   <p class="table-note">
-    积分按等价金额比例分摊到各 Token 类型并保留 2 位小数；无积分记录按免费处理，<span style="color:var(--warn);">「数据异常」</span>表示有积分无 Token（不计算积分单价）。
+    积分按等价金额比例分摊到各 Token 类型并保留 2 位小数；积分单价小于 10 保留 2 位小数、其余保留 1 位；无积分记录按免费处理，<span style="color:var(--warn);">「数据异常」</span>表示有积分无 Token（不计算积分单价与汇率）。最后一列按「模型×天」合并显示汇率（1 积分 = ¥）。
   </p>
   <div class="table-wrap">
     <div class="table-meta">
@@ -209,6 +211,7 @@
           <th data-k="token_price" class="num">单价(¥/M)</th>
           <th data-k="credits" class="num">积分</th>
           <th data-k="credit_price" class="num">单价(积分/M)</th>
+          <th data-k="credit_rate" class="num">汇率(1积分=¥)</th>
         </tr>
       </thead>
       <tbody id="table-body"></tbody>

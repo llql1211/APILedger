@@ -604,6 +604,9 @@ class TestWorkbuddyReport:
             assert f'id="{tid}"' in html
         assert '<button data-g="日" class="active">日</button>' in html
         assert 'data-k="credit_price"' in html
+        assert 'data-k="credit_rate"' in html
+        assert '汇率(1积分=¥)' in html
+        assert "rowspan=" in html
         assert "__REPORT_COMMON_JS__" not in html
         assert "__REPORT_JS__" not in html
         assert "function renderWbDailyTotal" in html

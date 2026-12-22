@@ -21,7 +21,7 @@ const WB_CREDITS = (DATA.workbuddyCredits && DATA.workbuddyCredits.records) || [
 let filtered = ROWS;
 let filteredCredits = WB_CREDITS;
 let page = 1;
-let sortKey = null;           // null = 默认排序 (日期倒序 → 模型 → 类型)
+let sortKey = null;           // null = 默认排序 (日期升序 → 模型 → 类型)
 let sortDir = -1;
 let pageSize = 30;
 
@@ -41,10 +41,11 @@ function wbModel(r) { return r.model || '(空)'; }
 function wbTypeRank(type) {
   return Object.prototype.hasOwnProperty.call(WB_TYPE_ORDER, type) ? WB_TYPE_ORDER[type] : 9;
 }
-// 积分单价 (积分 / 百万 tokens): 保留 2~4 位小数
+// 积分单价 (积分 / 百万 tokens): 量级自适应小数位; <10 保留 2 位, ≥10 保留 1 位
 function fmtCreditPrice(v) {
   const n = Number(v) || 0;
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const digits = Math.abs(n) < 10 ? 2 : 1;
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 // 积分数量统一保留 2 位小数
 function fmtCredits2(v) {
@@ -313,10 +314,12 @@ function allocateCreditsByCost(typeRows, totalCredits) {
 function wbHistoryRows(rowsArg, creditRowsArg) {
   const agg = wbAggregate(rowsArg, creditRowsArg);
   const keys = [...agg.keys].sort((a, b) =>
-    String(b.date).localeCompare(String(a.date)) ||
+    String(a.date).localeCompare(String(b.date)) ||
     String(a.model).localeCompare(String(b.model), 'zh-CN'));
   const rows = [];
   for (const k of keys) {
+    // 该模型当天的汇率: 1 积分 = 多少 ¥; 只对同时有 Token 与积分的组合有效
+    const creditRate = k.tokens > 0 && k.credits > 0 ? k.cost / k.credits : null;
     const typeRows = [...k.types.entries()]
       .filter(([, v]) => v.tokens > 0 || v.cost > 0)
       .sort((a, b) => wbTypeRank(a[0]) - wbTypeRank(b[0]));
@@ -331,6 +334,7 @@ function wbHistoryRows(rowsArg, creditRowsArg) {
           token_price: v.tokens > 0 ? v.cost * 1_000_000 / v.tokens : null,
           credits: cr,
           credit_price: v.tokens > 0 ? cr * 1_000_000 / v.tokens : null,
+          credit_rate: creditRate,
           anomaly: false, free: k.free,
         });
       }
@@ -339,11 +343,29 @@ function wbHistoryRows(rowsArg, creditRowsArg) {
         date: k.date, model: k.model, type: '数据异常',
         tokens: 0, cost: k.cost, token_price: null,
         credits: k.credits, credit_price: null,
+        credit_rate: null,
         anomaly: true, free: false,
       });
     }
   }
   return rows;
+}
+
+// 历史记录汇率列的合并单元格: 把相邻的同一 模型×天 行分为一组。
+// 返回与 rows 等长的 span 数组: 组首行 = 组内行数, 其余行 = 0 (由组首行 rowspan 覆盖)。
+// 仅合并相邻行, 因此不改变用户用其它列排序后的行顺序。
+function wbRateRowSpans(rowsArg) {
+  const rows = rowsArg || [];
+  const spans = new Array(rows.length).fill(0);
+  for (let i = 0; i < rows.length;) {
+    let j = i + 1;
+    while (j < rows.length
+      && rows[j].date === rows[i].date
+      && rows[j].model === rows[i].model) j++;
+    spans[i] = j - i;
+    i = j;
+  }
+  return spans;
 }
 
 // 表格排序: null 值按 0 处理, 保证数字列可排序; 默认顺序由 wbHistoryRows 给定
@@ -355,6 +377,7 @@ function sortWbTableRows(rowsArg, keyArg, dirArg) {
   const val = (r, k) => {
     if (k === 'token_price') return r.token_price == null ? 0 : r.token_price;
     if (k === 'credit_price') return r.credit_price == null ? 0 : r.credit_price;
+    if (k === 'credit_rate') return r.credit_rate == null ? 0 : r.credit_rate;
     if (k === 'credits') return r.credits == null ? 0 : r.credits;
     return r[k];
   };
@@ -364,7 +387,7 @@ function sortWbTableRows(rowsArg, keyArg, dirArg) {
     if (typeof va === 'number' && typeof vb === 'number') d = va - vb;
     else d = String(va == null ? '' : va).localeCompare(String(vb == null ? '' : vb), 'zh-CN');
     if (d !== 0) return d * dir;
-    return String(b.date).localeCompare(String(a.date)) ||
+    return String(a.date).localeCompare(String(b.date)) ||
       String(a.model).localeCompare(String(b.model), 'zh-CN') ||
       wbTypeRank(a.type) - wbTypeRank(b.type);
   });
@@ -866,14 +889,26 @@ function renderTable() {
   tbody.innerHTML = '';
   if (!slice.length) {
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td colspan="8" style="text-align:center;color:var(--empty);padding:24px;">无匹配数据</td>';
+    tr.innerHTML = '<td colspan="9" style="text-align:center;color:var(--empty);padding:24px;">无匹配数据</td>';
     tbody.appendChild(tr);
     return;
   }
-  for (const r of slice) {
+  const spans = wbRateRowSpans(slice);
+  for (let i = 0; i < slice.length; i++) {
+    const r = slice[i];
     const tr = document.createElement('tr');
     if (r.anomaly) tr.className = 'anomaly-row';
     const creditsText = r.credits == null ? '—' : fmtCredits2(r.credits);
+    let rateCell = '';
+    if (spans[i] > 0) {
+      const hasRate = r.credit_rate != null;
+      const rateText = hasRate ? '¥' + fmtCreditRate4(r.credit_rate) : '—';
+      const rateTitle = hasRate
+        ? '1积分=¥' + fmtCreditRate4(r.credit_rate)
+        : r.anomaly ? '数据异常（有积分无 Token），无有效汇率'
+          : r.free ? '免费模型，无有效汇率' : '无有效汇率';
+      rateCell = `<td rowspan="${spans[i]}" class="num rate-cell${hasRate ? '' : ' muted-cell'}" title="${rateTitle}">${rateText}</td>`;
+    }
     tr.innerHTML = `
       <td>${r.date}</td>
       <td>${r.model}</td>
@@ -882,7 +917,8 @@ function renderTable() {
       <td class="num">${fmtCost(r.cost)}</td>
       <td class="num">${r.token_price == null ? '—' : fmtPrice(r.token_price)}</td>
       <td class="num">${creditsText}</td>
-      <td class="num">${r.credit_price == null ? '—' : fmtCreditPrice(r.credit_price)}</td>`;
+      <td class="num">${r.credit_price == null ? '—' : fmtCreditPrice(r.credit_price)}</td>
+      ${rateCell}`;
     tbody.appendChild(tr);
   }
 }
@@ -1028,7 +1064,7 @@ applyPreset('1m');  // 初始默认区间: 近1月
 if (typeof window !== 'undefined') {
   window.__wbReportTest = {
     wbAggregate, wbModelsForMetric, wbCreditRateLines, wbHistoryRows, sortWbTableRows,
-    allocateCreditsByCost, wbFillDates, periodKey, periodSum,
+    allocateCreditsByCost, wbRateRowSpans, wbFillDates, periodKey, periodSum,
     fmtCreditPrice, fmtCredits2, fmtCreditRate4, wbFmtMetric, fmtTokens, fmtCreditRate, niceAxis,
   };
 }

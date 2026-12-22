@@ -600,8 +600,9 @@ class TestWorkbuddyReport:
             "chart-wb-daily-usage",
         ):
             assert f'id="{cid}"' in html
-        for tid in ("tabs-wb-total", "tabs-wb-stack", "tabs-wb-usage"):
+        for tid in ("tabs-wb-gran", "tabs-wb-stack", "tabs-wb-usage"):
             assert f'id="{tid}"' in html
+        assert '<button data-g="日" class="active">日</button>' in html
         assert 'data-k="credit_price"' in html
         assert "__REPORT_COMMON_JS__" not in html
         assert "__REPORT_JS__" not in html

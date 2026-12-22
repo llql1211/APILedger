@@ -8,8 +8,8 @@
  * 口径约定 (与 src/workbuddy_report.js 一致):
  *   - 有 Token 无积分记录 → 免费 (积分 0, 积分单价 0, 不产生汇率点);
  *   - 有积分无 Token 记录 → 数据异常 (计入总积分, 不参与汇率 / 积分单价 / Token 构成);
- *   - 积分是账单整行合计, 不拆分到 Token 类型 → 明细表类型行积分列 "—",
- *     只有 "合计" 行显示积分; 积分单价 = 积分 ÷ 日×模型总 Token。
+ *   - 账单积分是整行合计 → 明细表按各类型等价金额比例分摊积分 (保留 2 位小数,
+ *     尾差按最大余数法补齐, 不写 "合计" 行); 积分单价 = 该类型分摊积分 ÷ 该类型 Token。
  *
  * 用法: pixi run check-workbuddy-report
  *       node tools/report_check/check_workbuddy.mjs <workbuddy_report.html 路径>
@@ -194,14 +194,30 @@ if (!hasToken && !hasCredit) {
   const mixed = env.inits.filter(i => i.theme !== 'apiLedgerLight').map(i => `${i.id}: ${i.theme}`);
   ok(env.inits.length > 0 && mixed.length === 0, '默认(浅色)渲染下所有图表都用浅色主题', mixed);
 
-  // ── ① 每日总用量: 单序列柱状, 合计与总计一致, 逐日补齐 ──
+  // ── ① 每日总用量: 参考使用趋势 (等价花费柱 + Tokens 曲线 + 积分曲线), 日/周/月切换 ──
   if (env.options['chart-wb-daily-total']) {
     const opt = env.options['chart-wb-daily-total'];
-    ok(opt.series.length === 1 && opt.series[0].type === 'bar',
-       '每日总用量为单序列柱状图');
-    ok(approx(sum(opt.series[0].data), expect.tokens),
-       '每日总用量默认 Token 合计 = 全部 token 行用量',
-       [`实际 ${sum(opt.series[0].data)} / 期望 ${expect.tokens}`]);
+    const names = (opt.series || []).map(s => s.name);
+    ok(names.join('|') === '等价花费|Tokens|积分',
+       '每日总用量含等价花费 / Tokens / 积分三个系列', [names.join('|')]);
+    const costS = (opt.series || []).find(s => s.name === '等价花费');
+    const tokenS = (opt.series || []).find(s => s.name === 'Tokens');
+    const creditS = (opt.series || []).find(s => s.name === '积分');
+    ok(!!costS && costS.type === 'bar' && !!tokenS && tokenS.type === 'line'
+       && !!creditS && creditS.type === 'line',
+       '每日总用量照搬使用趋势: 等价花费为柱状, Tokens 与积分为曲线');
+    ok(!!tokenS && tokenS.yAxisIndex === 1 && !!creditS && creditS.yAxisIndex === 2
+       && (opt.yAxis || []).length === 3,
+       '每日总用量使用三个 Y 轴 (费用 / Tokens / 积分)');
+    ok(!!costS && near(sum(costS.data), expect.cost, 0.01),
+       '每日总用量等价花费柱合计 = 全部等价花费',
+       [`实际 ${costS && sum(costS.data)} / 期望 ${expect.cost}`]);
+    ok(!!tokenS && approx(sum(tokenS.data), expect.tokens),
+       '每日总用量 Tokens 曲线合计 = 全部 token 行用量',
+       [`实际 ${tokenS && sum(tokenS.data)} / 期望 ${expect.tokens}`]);
+    ok(!!creditS && near(sum(creditS.data), expect.credits, 1e-6),
+       '每日总用量积分曲线合计 = 全部积分 (含数据异常)',
+       [`实际 ${creditS && sum(creditS.data)} / 期望 ${expect.credits}`]);
     const dates = opt.xAxis.data;
     ok(dates.length > 0 && dates.every((d, i) => i === 0 || d > dates[i - 1]),
        '每日总用量日期升序且不重复');
@@ -211,20 +227,23 @@ if (!hasToken && !hasCredit) {
     const diffDays = Math.round((new Date(last + 'T00:00:00') - new Date(first + 'T00:00:00')) / 86400000) + 1;
     ok(dates.length === diffDays, '每日总用量逐日补齐 (最小~最大日期连续)', [`${dates.length} vs ${diffDays}`]);
   }
-  // 切换到等价花费 / 积分
-  for (const [metric, expected, label] of [
-    ['cost', expect.cost, '等价花费'],
-    ['credits', expect.credits, '积分'],
-  ]) {
-    const mEnv = makeEnv();
-    runReport(mEnv,
-      `filtered = ROWS; filteredCredits = WB_CREDITS; wbMetric.total = "${metric}"; renderWbDailyTotal(); return {};`);
-    const opt = mEnv.options['chart-wb-daily-total'];
-    const got = opt ? (opt.series[0].data || []) : [];
-    ok(!!opt && (metric === 'credits' || near(sum(got), expected, 0.01))
-       && (metric !== 'credits' || near(sum(got), expected, 1e-6)),
-       `每日总用量切到${label}后合计 = 全部${label}`,
-       [`实际 ${sum(got)} / 期望 ${expected}`]);
+  // 周 / 月粒度: 周期键格式与合计守恒
+  for (const gran of ['周', '月']) {
+    const gEnv = makeEnv();
+    runReport(gEnv,
+      `filtered = ROWS; filteredCredits = WB_CREDITS; wbGran = "${gran}"; renderWbDailyTotal(); return {};`);
+    const opt = gEnv.options['chart-wb-daily-total'];
+    const costS = opt ? (opt.series || []).find(s => s.name === '等价花费') : null;
+    const tokenS = opt ? (opt.series || []).find(s => s.name === 'Tokens') : null;
+    const creditS = opt ? (opt.series || []).find(s => s.name === '积分') : null;
+    const keyPattern = gran === '周' ? /^\d{4}-W\d{2}$/ : /^\d{4}-\d{2}$/;
+    ok(!!opt && !!costS && !!tokenS && !!creditS
+       && near(sum(costS.data), expect.cost, 0.01)
+       && approx(sum(tokenS.data), expect.tokens)
+       && near(sum(creditS.data), expect.credits, 1e-6)
+       && opt.xAxis.data.length > 0 && opt.xAxis.data.every(k => keyPattern.test(k)),
+       `每日总用量切换到${gran}粒度后按周期汇总, 合计不变`,
+       [`keys: ${opt && opt.xAxis.data && opt.xAxis.data.slice(0, 3).join(', ')}`]);
   }
 
   // ── ② 模型总 Token / 等价花费 / 积分对比: 三根百分比条 ──
@@ -351,6 +370,28 @@ if (!hasToken && !hasCredit) {
     ok(!!overall && overallBad.length === 0
        && String(overall && overall.lineStyle && overall.lineStyle.type) === 'dashed',
        '总体汇率虚线 = 有效日×模型的 Σ费用 ÷ Σ积分 (不是各模型汇率平均)', overallBad);
+
+    let tipBad = [];
+    let tipDate = -1;
+    for (let i = 0; i < dates.length; i++) {
+      if ((opt.series || []).some(s => s.data[i] != null)) { tipDate = i; break; }
+    }
+    if (tipDate >= 0) {
+      const params = (opt.series || []).map((s, si) => ({
+        axisValue: dates[tipDate], dataIndex: tipDate, seriesIndex: si,
+        seriesName: s.name, marker: '●', value: s.data[tipDate],
+      }));
+      const out = String(opt.tooltip.formatter(params));
+      const points = params.filter(p => p.value != null).length;
+      const rates = [...out.matchAll(/(\d+\.\d{4}) ￥\/积分/g)];
+      const pairs = out.match(/¥[\d.,]+ \/ [\d.,]+积分/g) || [];
+      if (rates.length !== points) tipBad.push(`4 位汇率行数 ${rates.length} vs ${points}: ${out}`);
+      if (pairs.length !== points) tipBad.push(`费用/积分行数 ${pairs.length} vs ${points}: ${out}`);
+      if (/undefined|NaN|1 积分 =|÷|＝/.test(out)) tipBad.push(`文案未精简: ${out}`);
+    }
+    ok(tipBad.length === 0,
+       '汇率 tooltip 精简为「模型名 + 4 位小数 ￥/积分」，下一行「¥费用 / 积分数」',
+       tipBad);
   }
 
   // ── ⑤ 每日模型用量: 按日×模型堆叠, 默认 Token, 可切等价花费 / 积分 ──
@@ -394,28 +435,47 @@ if (!hasToken && !hasCredit) {
   }
 }
 
-// ── 明细表数据: 类型行 + 合计行, 积分不拆分到类型 ──
+// ── 明细表数据: 只有类型明细行 (无合计行), 积分按等价金额比例分摊到各类型 ──
 const history = T.wbHistoryRows(ROWS, WB_CREDITS);
 const histBad = [];
-const totalRows = history.filter(r => r.type === '合计');
+const round2 = v => Math.round(Number(v) * 100) / 100;
 for (const k of indepKeys) {
   const keyRows = history.filter(r => r.date === k.date && r.model === k.model);
-  const totals = keyRows.filter(r => r.type === '合计');
+  if (keyRows.some(r => r.type === '合计')) {
+    histBad.push(`${k.date} ${k.model}: 不应再有合计行`);
+  }
   if (k.tokens > 0) {
-    if (totals.length !== 1) { histBad.push(`${k.date} ${k.model}: 合计行数 ${totals.length}`); continue; }
-    const tr = totals[0];
-    const detailTokens = sum(keyRows.filter(r => r.type !== '合计').map(r => r.tokens));
-    const detailCost = sum(keyRows.filter(r => r.type !== '合计').map(r => r.cost));
+    if (!keyRows.length) { histBad.push(`${k.date} ${k.model}: 缺少类型明细行`); continue; }
+    const detailTokens = sum(keyRows.map(r => r.tokens));
+    const detailCost = sum(keyRows.map(r => r.cost));
     if (detailTokens !== k.tokens) histBad.push(`${k.date} ${k.model}: 明细 tokens ${detailTokens} != ${k.tokens}`);
     if (!near(detailCost, k.cost, 1e-6)) histBad.push(`${k.date} ${k.model}: 明细 cost ${detailCost} != ${k.cost}`);
-    if (tr.credits !== (k.credits > 0 ? k.credits : 0)) histBad.push(`${k.date} ${k.model}: 合计积分 ${tr.credits}`);
-    if (tr.free !== (k.credits <= 0)) histBad.push(`${k.date} ${k.model}: 免费标记错误`);
-    if (k.credits <= 0 && tr.credit_price !== 0) histBad.push(`${k.date} ${k.model}: 免费积分单价应为 0`);
-    if (k.credits > 0 && !near(tr.credit_price, k.credits * 1e6 / k.tokens, 1e-6)) {
-      histBad.push(`${k.date} ${k.model}: 积分单价 ${tr.credit_price}`);
+    const targetCredits = round2(k.credits > 0 ? k.credits : 0);
+    const gotCredits = round2(sum(keyRows.map(r => r.credits)));
+    if (Math.abs(gotCredits - targetCredits) > 1e-9) {
+      histBad.push(`${k.date} ${k.model}: 分摊积分合计 ${gotCredits} != ${targetCredits}`);
     }
-    if (keyRows.filter(r => r.type !== '合计').some(r => r.credits != null)) {
-      histBad.push(`${k.date} ${k.model}: 类型明细行不应带积分`);
+    const totalW = k.cost > 0 ? k.cost : (k.tokens > 0 ? k.tokens : 1);
+    for (const r of keyRows) {
+      if (typeof r.credits !== 'number' || !Number.isFinite(r.credits)) {
+        histBad.push(`${k.date} ${k.model}/${r.type}: 积分不是数字`);
+        continue;
+      }
+      if (Math.abs(r.credits - round2(r.credits)) > 1e-9) {
+        histBad.push(`${k.date} ${k.model}/${r.type}: 积分未保留 2 位小数 (${r.credits})`);
+      }
+      const weight = k.cost > 0 ? r.cost : (k.tokens > 0 ? r.tokens : 1);
+      const wantCredits = k.credits * weight / totalW;
+      if (Math.abs(r.credits - wantCredits) > 0.011) {
+        histBad.push(`${k.date} ${k.model}/${r.type}: 积分比例分摊 ${r.credits} vs ${wantCredits.toFixed(4)}`);
+      }
+      const wantPrice = r.tokens > 0 ? r.credits * 1e6 / r.tokens : null;
+      if (wantPrice == null ? r.credit_price != null : !near(r.credit_price, wantPrice, 1e-6)) {
+        histBad.push(`${k.date} ${k.model}/${r.type}: 积分单价 ${r.credit_price}`);
+      }
+      if (k.credits <= 0 && (r.credits !== 0 || r.credit_price !== 0)) {
+        histBad.push(`${k.date} ${k.model}/${r.type}: 免费模型积分/积分单价应为 0`);
+      }
     }
   } else if (k.credits > 0) {
     const anomalyRows = keyRows.filter(r => r.type === '数据异常');
@@ -429,13 +489,13 @@ for (const k of indepKeys) {
   }
 }
 ok(histBad.length === 0,
-   `历史记录 ${history.length} 行 (${totalRows.length} 个合计): 类型明细 tokens/费用可拆分, 积分只在合计/异常行`,
+   `历史记录 ${history.length} 行 (无合计行): 类型明细 tokens/费用守恒, 积分按等价金额比例分摊、2 位小数、合计一致`,
    histBad);
 ok(history.every(r => typeof r.date === 'string' && r.date.length === 10),
    '历史记录时间按天 (YYYY-MM-DD) 展示');
 ok(history.every(r => ['缓存输入', '输入', '输出'].includes(r.type)
-   || r.type === '合计' || r.type === '数据异常'),
-   '历史记录类型为缓存输入 / 输入 / 输出 + 合计 / 数据异常');
+   || r.type === '数据异常'),
+   '历史记录类型为缓存输入 / 输入 / 输出 + 数据异常 (无合计)');
 const sortedByCostDesc = T.sortWbTableRows(history, 'cost', -1);
 ok(sortedByCostDesc.every((r, i) => i === 0
    || Number(sortedByCostDesc[i - 1].cost || 0) >= Number(r.cost || 0)),
@@ -480,17 +540,47 @@ ok(rateH.lines.length === 1 && dsLine
    '手造数据: 免费与异常都不产生汇率点, 当日积分 0 断线, 总体只算有效键',
    [JSON.stringify(rateH)]);
 const histH = T.wbHistoryRows(rowsH, credH);
-const freeRow = histH.find(r => r.model === 'Free' && r.type === '合计');
+const freeRows = histH.filter(r => r.model === 'Free' && r.date === '2026-12-18');
 const anomRow = histH.find(r => r.model === 'Anom' && r.type === '数据异常');
-const dsDetail = histH.filter(r => r.model === 'DS' && r.date === '2026-12-18' && r.type === '输入');
-const dsTotal = histH.find(r => r.model === 'DS' && r.date === '2026-12-18' && r.type === '合计');
-ok(!!freeRow && freeRow.free && freeRow.credits === 0 && freeRow.credit_price === 0
+const dsRows = histH.filter(r => r.model === 'DS' && r.date === '2026-12-18');
+ok(freeRows.length === 2 && freeRows.every(r => r.free && r.credits === 0 && r.credit_price === 0)
    && !!anomRow && anomRow.anomaly && anomRow.credits === 5 && anomRow.credit_price === null
-   && dsDetail.length === 1 && dsDetail[0].credits === null
-   && !!dsTotal && dsTotal.credits === 2 && approx(dsTotal.credit_price, 20000)
-   && !histH.some(r => r.model === 'X' || r.model === 'Anom' && r.credits === 100),
-   '手造数据明细表: 免费合计积分为 0; 异常行单列; 类型行积分 —; 合计行积分单价 = 积分/M Token',
-   [JSON.stringify({ freeRow, anomRow, dsTotal })]);
+   && dsRows.length === 1 && dsRows[0].type === '输入' && dsRows[0].credits === 2
+   && approx(dsRows[0].credit_price, 20000)
+   && !histH.some(r => r.type === '合计' || r.model === 'X')
+   && !histH.some(r => r.model === 'Anom' && r.credits === 100),
+   '手造数据明细表: 无合计行; 免费类型行积分/积分单价为 0; 异常行单列; 单类型积分全部归该类型',
+   [JSON.stringify({ freeRows, anomRow, dsRows })]);
+
+// 分摊按等价金额比例: 2:8 → 0.40 / 1.60; 积分单价按各类型 tokens 现算
+const rowsAlloc = [
+  { bill_start: '2026-12-20', platform: 'Workbuddy', project: 'dsh', model: 'M2', type: '输入', tokens: 100, cost: 2, unit: 'token' },
+  { bill_start: '2026-12-20', platform: 'Workbuddy', project: 'dsh', model: 'M2', type: '输出', tokens: 50, cost: 8, unit: 'token' },
+];
+const histAlloc = T.wbHistoryRows(rowsAlloc,
+  [{ date: '2026-12-20', platform: 'Workbuddy', project: 'dsh', model: 'M2', credits: 2 }]);
+const allocIn = histAlloc.find(r => r.type === '输入');
+const allocOut = histAlloc.find(r => r.type === '输出');
+ok(!!allocIn && !!allocOut && histAlloc.length === 2
+   && allocIn.credits === 0.4 && allocOut.credits === 1.6
+   && approx(allocIn.credit_price, 0.4 * 1e6 / 100)
+   && approx(allocOut.credit_price, 1.6 * 1e6 / 50),
+   '手造数据: 积分按等价金额比例分摊 (2:8 → 0.40 / 1.60), 积分单价按类型 Token 现算',
+   [JSON.stringify(histAlloc)]);
+
+// 尾差: 1.00 积分三等分 → 0.34 / 0.33 / 0.33 (合计仍 1.00)
+const rowsThird = [
+  { bill_start: '2026-12-21', platform: 'Workbuddy', project: 'dsh', model: 'M3', type: '缓存输入', tokens: 100, cost: 1, unit: 'token' },
+  { bill_start: '2026-12-21', platform: 'Workbuddy', project: 'dsh', model: 'M3', type: '输入', tokens: 100, cost: 1, unit: 'token' },
+  { bill_start: '2026-12-21', platform: 'Workbuddy', project: 'dsh', model: 'M3', type: '输出', tokens: 100, cost: 1, unit: 'token' },
+];
+const histThird = T.wbHistoryRows(rowsThird,
+  [{ date: '2026-12-21', platform: 'Workbuddy', project: 'dsh', model: 'M3', credits: 1 }]);
+const thirdCredits = histThird.map(r => r.credits).sort((a, b) => b - a);
+ok(histThird.length === 3 && thirdCredits.join('|') === '0.34|0.33|0.33'
+   && near(thirdCredits.reduce((s, v) => s + v, 0), 1, 1e-9),
+   '手造数据: 尾差用最大余数法补齐 (1.00 三等分 → 0.34/0.33/0.33, 合计仍 1.00)',
+   [JSON.stringify(histThird.map(r => r.credits))]);
 
 // ── 空态: 不抛异常, 给出提示 ──
 const emptyEnv = makeEnv();

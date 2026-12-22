@@ -7,8 +7,9 @@
  * 口径约定:
  *   - 有 Token 无积分记录 → 按免费处理 (积分 0, 积分单价 0);
  *   - 有积分无 Token 记录 → 数据异常 (计入总积分, 但不参与汇率 / 积分单价 / Token 构成计算);
- *   - 积分是账单整行合计, 不拆分到 Token 类型 → 明细表类型行积分列显示 "—",
- *     只在 "合计" 行显示该日该模型总积分。
+ *   - 账单积分是整行合计, 不按 Token 类型拆分 → 明细表按各类型等价金额比例分摊积分
+ *     (保留 2 位小数, 尾差按最大余数法补齐, 不写 "合计" 行);
+ *     构成图的积分标签仍按模型合计显示。
  *
  * 校验: `node --check src/workbuddy_report.js` 查语法,
  *       `pixi run check-workbuddy-report` 校验数据口径。
@@ -24,11 +25,13 @@ let sortKey = null;           // null = 默认排序 (日期倒序 → 模型 �
 let sortDir = -1;
 let pageSize = 30;
 
-// 三个可切换指标状态: 每日总量 / 模型构成 / 每日模型用量
-const wbMetric = { total: 'tokens', stack: 'tokens', usage: 'tokens' };
+// 每日总用量粒度 (照搬通用报告使用趋势的 日 / 周 / 月 切换)
+let wbGran = '日';
+// 可切换指标状态: 模型构成 / 每日模型用量
+const wbMetric = { stack: 'tokens', usage: 'tokens' };
 
-// 明细表类型顺序 (合计 / 数据异常在类型明细之后)
-const WB_TYPE_ORDER = { '缓存输入': 0, '输入': 1, '输出': 2, '合计': 3, '数据异常': 4 };
+// 明细表类型顺序 (数据异常在类型明细之后)
+const WB_TYPE_ORDER = { '缓存输入': 0, '输入': 1, '输出': 2, '数据异常': 3 };
 
 // ═══════════════════════════════════════════
 // 基础工具
@@ -38,15 +41,15 @@ function wbModel(r) { return r.model || '(空)'; }
 function wbTypeRank(type) {
   return Object.prototype.hasOwnProperty.call(WB_TYPE_ORDER, type) ? WB_TYPE_ORDER[type] : 9;
 }
-function wbMetricName(metric) {
-  if (metric === 'cost') return '等价花费';
-  if (metric === 'credits') return '积分';
-  return 'Token';
-}
 // 积分单价 (积分 / 百万 tokens): 保留 2~4 位小数
 function fmtCreditPrice(v) {
   const n = Number(v) || 0;
   return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
+// 积分数量统一保留 2 位小数
+function fmtCredits2(v) {
+  const n = Number(v) || 0;
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 // ￥/积分 汇率展示: 按量级保留 2~5 位小数 (避免 0.0000 或过长小数)
 function fmtCreditRate(v) {
@@ -56,6 +59,8 @@ function fmtCreditRate(v) {
   if (n >= 1) return n.toLocaleString('zh-CN', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   return n.toLocaleString('zh-CN', { minimumFractionDigits: 5, maximumFractionDigits: 5 });
 }
+// 汇率 tooltip: 统一保留 4 位小数
+function fmtCreditRate4(v) { return (Number(v) || 0).toFixed(4); }
 // 本报告的指标展示: 费用 → ¥, Token → 自适应单位, 积分 → 数值 + 单位
 function wbFmtMetric(v, metric) {
   if (metric === 'credits') return fmtNum(v) + ' 积分';
@@ -72,6 +77,43 @@ function wbFillDates(dates) {
     out.push(d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()));
   }
   return out;
+}
+
+// 日 / 周 / 月周期键与周期求和 (与通用报告的 periodKey / periodSum 同口径)
+function periodKey(d, gran) {
+  const p = n => String(n).padStart(2, '0');
+  if (gran === '月') return d.getFullYear() + '-' + p(d.getMonth() + 1);
+  if (gran === '周') {
+    const y = d.getFullYear();
+    const week = Math.ceil((d - new Date(y, 0, 1)) / 86400000 / 7);
+    return y + '-W' + String(week).padStart(2, '0');
+  }
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+function periodSum(rows, valueKey, gran) {
+  const map = new Map();
+  let minDate = '', maxDate = '';
+  for (const r of rows) {
+    const p = String(r.bill_start).slice(0, 10);
+    if (!p) continue;
+    const key = periodKey(new Date(p + 'T00:00:00'), gran);
+    map.set(key, (map.get(key) || 0) + Number(r[valueKey] || 0));
+    if (!minDate || p < minDate) minDate = p;
+    if (!maxDate || p > maxDate) maxDate = p;
+  }
+  if (!minDate) return { keys: [], values: [] };
+  const start = new Date(minDate + 'T00:00:00');
+  const end = new Date(maxDate + 'T00:00:00');
+  const keys = [], values = [];
+  for (let d = start; d <= end; d.setDate(d.getDate() + 1)) {
+    const k = periodKey(d, gran);
+    if (keys.length === 0 || keys[keys.length - 1] !== k) {
+      keys.push(k);
+      values.push(map.get(k) || 0);
+    }
+  }
+  return { keys, values };
 }
 
 // ═══════════════════════════════════════════
@@ -237,8 +279,37 @@ function wbCreditRateLines(rowsArg, creditRowsArg) {
   return { dates, lines, overall, aggregate: agg };
 }
 
-// 历史记录表格行: (日 × 模型 × 类型) 明细 + (日 × 模型) 合计 / 数据异常。
-// 积分是账单整行合计, 不拆分到 Token 类型 → 只有合计 / 数据异常行带积分。
+// 按等价金额比例分配积分 (以分为单位 + 最大余数法):
+// 各类型分摊结果保留 2 位小数, 且合计恰好等于该日×模型总积分四舍五入到 2 位。
+// 等价金额全为 0 时退回按 Token 数比例; Token 也全为 0 时均分。
+function allocateCreditsByCost(typeRows, totalCredits) {
+  const result = new Map();
+  const targetCents = Math.max(0, Math.round(Number(totalCredits || 0) * 100));
+  if (!typeRows.length) return result;
+  let weights = typeRows.map(([, v]) => Number(v.cost || 0));
+  let weightSum = weights.reduce((s, w) => s + w, 0);
+  if (!(weightSum > 0)) {
+    weights = typeRows.map(([, v]) => Number(v.tokens || 0));
+    weightSum = weights.reduce((s, w) => s + w, 0);
+  }
+  if (!(weightSum > 0)) {
+    weights = typeRows.map(() => 1);
+    weightSum = weights.length;
+  }
+  const exact = weights.map(w => targetCents * w / weightSum);
+  const cents = exact.map(x => Math.floor(x));
+  let remainder = targetCents - cents.reduce((s, c) => s + c, 0);
+  const order = exact.map((x, i) => ({ i, frac: x - Math.floor(x) }))
+    .sort((a, b) => (b.frac - a.frac) || (a.i - b.i));
+  for (let j = 0; remainder > 0 && j < order.length; j++, remainder--) {
+    cents[order[j].i] += 1;
+  }
+  typeRows.forEach(([type], i) => result.set(type, cents[i] / 100));
+  return result;
+}
+
+// 历史记录表格行: (日 × 模型 × 类型) 明细; 积分按等价金额比例分摊到各类型。
+// 不再写 "合计" 行; 有积分无 Token 的日×模型仍单独列为 "数据异常" 行。
 function wbHistoryRows(rowsArg, creditRowsArg) {
   const agg = wbAggregate(rowsArg, creditRowsArg);
   const keys = [...agg.keys].sort((a, b) =>
@@ -249,30 +320,26 @@ function wbHistoryRows(rowsArg, creditRowsArg) {
     const typeRows = [...k.types.entries()]
       .filter(([, v]) => v.tokens > 0 || v.cost > 0)
       .sort((a, b) => wbTypeRank(a[0]) - wbTypeRank(b[0]));
-    for (const [type, v] of typeRows) {
-      rows.push({
-        date: k.date, model: k.model, type,
-        tokens: v.tokens, cost: v.cost,
-        token_price: v.tokens > 0 ? v.cost * 1_000_000 / v.tokens : null,
-        credits: null, credit_price: null,
-        anomaly: false, is_total: false, free: false,
-      });
-    }
     if (k.tokens > 0) {
       const credits = k.credits > 0 ? k.credits : 0;   // 无积分记录 = 免费
-      rows.push({
-        date: k.date, model: k.model, type: '合计',
-        tokens: k.tokens, cost: k.cost,
-        token_price: k.tokens > 0 ? k.cost * 1_000_000 / k.tokens : null,
-        credits, credit_price: credits * 1_000_000 / k.tokens,
-        anomaly: false, is_total: true, free: k.free,
-      });
+      const alloc = allocateCreditsByCost(typeRows, credits);
+      for (const [type, v] of typeRows) {
+        const cr = alloc.get(type) || 0;
+        rows.push({
+          date: k.date, model: k.model, type,
+          tokens: v.tokens, cost: v.cost,
+          token_price: v.tokens > 0 ? v.cost * 1_000_000 / v.tokens : null,
+          credits: cr,
+          credit_price: v.tokens > 0 ? cr * 1_000_000 / v.tokens : null,
+          anomaly: false, free: k.free,
+        });
+      }
     } else if (k.anomaly) {
       rows.push({
         date: k.date, model: k.model, type: '数据异常',
         tokens: 0, cost: k.cost, token_price: null,
         credits: k.credits, credit_price: null,
-        anomaly: true, is_total: true, free: false,
+        anomaly: true, free: false,
       });
     }
   }
@@ -342,58 +409,69 @@ function renderAnomalyBanner(aggArg) {
 }
 
 // ═══════════════════════════════════════════
-// ① 每日总 Token / 等价花费 / 积分 (全宽)
+// ① 每日总用量 (全宽): 参考通用报告「使用趋势」
+//    等价花费柱状 + Tokens 曲线 + 积分曲线 (三个 Y 轴), 日 / 周 / 月粒度切换
 // ═══════════════════════════════════════════
 function renderWbDailyTotal(aggArg) {
   const el = document.getElementById('chart-wb-daily-total');
   if (!el) return;
   const agg = aggArg || wbAggregate(filtered, filteredCredits);
   if (!agg.dates.length) { showEmpty(el, '当前筛选无 WorkBuddy 数据'); return; }
-  const metric = wbMetric.total;
-  const dates = wbFillDates(agg.dates);
-  const values = dates.map(d => {
-    const src = agg.dayMap.get(d);
-    if (!src) return 0;
-    return metric === 'cost' ? src.cost : metric === 'credits' ? src.credits : src.tokens;
-  });
-  const anomalyByDate = new Map();
-  for (const k of agg.keys) {
-    if (!k.anomaly) continue;
-    anomalyByDate.set(k.date, (anomalyByDate.get(k.date) || 0) + k.credits);
-  }
+  const tokenRows = filtered.filter(
+    r => (r.platform || '') === WB_PLATFORM && !isCallRow(r));
+  const creditRows = filteredCredits.filter(
+    c => (c.platform || '') === WB_PLATFORM).map(c => ({
+      bill_start: wbDate(c.date || c.bill_start),
+      credits: Number(c.credits || 0),
+    }));
+  const cost = periodSum(tokenRows, 'cost', wbGran);
+  const tokens = periodSum(tokenRows, 'tokens', wbGran);
+  const credits = periodSum(creditRows, 'credits', wbGran);
+  const keys = [...new Set([...cost.keys, ...tokens.keys, ...credits.keys])].sort();
+  const toMap = s => new Map(s.keys.map((k, i) => [k, s.values[i]]));
+  const costMap = toMap(cost), tokenMap = toMap(tokens), creditMap = toMap(credits);
+  const costVals = keys.map(k => costMap.get(k) || 0);
+  const tokenVals = keys.map(k => tokenMap.get(k) || 0);
+  const creditVals = keys.map(k => creditMap.get(k) || 0);
   const chart = getChart('wbDailyTotal', el);
   if (!chart) return;
-  const tokAxis = metric === 'tokens' ? tokenAxis(values) : null;
-  const axisName = metric === 'tokens' ? tokAxis.name
-    : metric === 'cost' ? '等价花费(¥)' : '积分';
-  const axisFormatter = metric === 'tokens' ? tokAxis.formatter
-    : v => Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  const tokAxis = tokenAxis(tokenVals);
   chart.setOption({
     tooltip: {
-      trigger: 'axis', axisPointer: { type: 'shadow' },
+      trigger: 'axis',
       formatter: params => {
-        const p = params[0];
-        if (!p) return '';
-        let s = p.axisValue + '<br>' + p.marker + ' ' + p.seriesName + ': '
-          + wbFmtMetric(p.value, metric);
-        const bad = anomalyByDate.get(p.axisValue) || 0;
-        if (metric === 'credits' && bad > 0) {
-          s += '<br><span style="color:' + P.tipMuted + '">　其中数据异常积分: '
-            + fmtNum(bad) + '</span>';
+        let s = params[0].axisValue;
+        for (const p of params) {
+          if (p.value == null) continue;
+          let v;
+          if (p.seriesName === '等价花费') v = fmtCost(p.value);
+          else if (p.seriesName === '积分') v = fmtNum(p.value) + ' 积分';
+          else v = fmtTokens(p.value);
+          s += '<br>' + p.marker + ' ' + p.seriesName + ': ' + v;
         }
         return s;
       },
     },
-    grid: { left: 80, right: 30, top: 50, bottom: 80 },
-    xAxis: { type: 'category', data: dates, axisLabel: { rotate: 45, fontSize: 10 } },
-    yAxis: { type: 'value', name: axisName, axisLabel: { fontSize: 10, formatter: axisFormatter } },
-    series: [{
-      name: wbMetricName(metric), type: 'bar', data: values, barMaxWidth: 36,
-      itemStyle: {
-        color: metric === 'tokens' ? P.tokens : metric === 'cost' ? P.cost : P.call,
-        borderRadius: [4, 4, 0, 0],
-      },
-    }],
+    legend: { top: 6, left: 'center' },
+    grid: { left: 70, right: 118, top: 55, bottom: 40 },
+    xAxis: { type: 'category', data: keys, axisLabel: { rotate: 45, fontSize: 10 } },
+    yAxis: [
+      { type: 'value', name: '等价花费(¥)', axisLabel: { fontSize: 10 } },
+      { type: 'value', name: tokAxis.name, splitLine: { show: false },
+        axisLabel: { fontSize: 10, formatter: tokAxis.formatter } },
+      { type: 'value', name: '积分', position: 'right', offset: 58, splitLine: { show: false },
+        axisLabel: { fontSize: 10,
+          formatter: v => Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) } },
+    ],
+    series: [
+      { name: '等价花费', type: 'bar', data: costVals, barMaxWidth: 28,
+        itemStyle: { color: P.cost, borderRadius: [4, 4, 0, 0] } },
+      { name: 'Tokens', type: 'line', yAxisIndex: 1, data: tokenVals, smooth: true,
+        itemStyle: { color: P.tokens }, areaStyle: { opacity: 0.08 } },
+      { name: '积分', type: 'line', yAxisIndex: 2, data: creditVals, connectNulls: true,
+        smooth: true, symbol: 'circle', symbolSize: 9, clip: false,
+        lineStyle: { width: 2, color: P.call }, itemStyle: { color: P.call } },
+    ],
   }, true);
 }
 
@@ -616,11 +694,11 @@ function renderWbCreditRate() {
           if (p.value == null) continue;
           const l = seriesMap.get(p.seriesName);
           const i = p.dataIndex;
-          s += '<br>' + p.marker + ' ' + p.seriesName + ': 1 积分 = ¥'
-            + fmtCreditRate(p.value);
+          s += '<br>' + p.marker + ' ' + p.seriesName + ': '
+            + fmtCreditRate4(p.value) + ' ￥/积分';
           if (l) {
-            s += '<br><span style="color:' + P.tipMuted + '">　= '
-              + fmtCost2(l.costs[i]) + ' ÷ ' + fmtNum(l.credits[i]) + ' 积分</span>';
+            s += '<br><span style="color:' + P.tipMuted + '">　'
+              + fmtCost2(l.costs[i]) + ' / ' + fmtCredits2(l.credits[i]) + '积分</span>';
           }
         }
         return s;
@@ -795,8 +873,7 @@ function renderTable() {
   for (const r of slice) {
     const tr = document.createElement('tr');
     if (r.anomaly) tr.className = 'anomaly-row';
-    const creditsText = r.credits == null ? '—'
-      : (r.free ? '0（免费）' : fmtNum(r.credits));
+    const creditsText = r.credits == null ? '—' : fmtCredits2(r.credits);
     tr.innerHTML = `
       <td>${r.date}</td>
       <td>${r.model}</td>
@@ -890,8 +967,16 @@ document.querySelectorAll('th[data-k]').forEach(th => {
   });
 });
 
-[['tabs-wb-total', 'total', renderWbDailyTotal],
- ['tabs-wb-stack', 'stack', renderWbModelComposition],
+document.querySelectorAll('#tabs-wb-gran button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#tabs-wb-gran button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    wbGran = btn.dataset.g;
+    renderWbDailyTotal();
+  });
+});
+
+[['tabs-wb-stack', 'stack', renderWbModelComposition],
  ['tabs-wb-usage', 'usage', renderWbDailyUsage]].forEach(([tabsId, key, render]) => {
   document.querySelectorAll('#' + tabsId + ' button').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -943,6 +1028,7 @@ applyPreset('1m');  // 初始默认区间: 近1月
 if (typeof window !== 'undefined') {
   window.__wbReportTest = {
     wbAggregate, wbModelsForMetric, wbCreditRateLines, wbHistoryRows, sortWbTableRows,
-    wbFillDates, fmtCreditPrice, wbFmtMetric, fmtTokens, fmtCreditRate, niceAxis,
+    allocateCreditsByCost, wbFillDates, periodKey, periodSum,
+    fmtCreditPrice, fmtCredits2, fmtCreditRate4, wbFmtMetric, fmtTokens, fmtCreditRate, niceAxis,
   };
 }

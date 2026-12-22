@@ -137,11 +137,11 @@
 
   <div class="chart-grid">
     <div class="chart-box wide">
-      <h3>每日总用量 <span class="hint">(每日总 Token / 等价花费 / 积分；含网页独有积分，无积分模型按免费计)</span></h3>
-      <div class="chart-tabs" id="tabs-wb-total">
-        <button data-m="tokens" class="active">Token</button>
-        <button data-m="cost">等价花费</button>
-        <button data-m="credits">积分</button>
+      <h3>每日总用量 <span class="hint">(等价花费柱状 / Tokens 与积分曲线；日 / 周 / 月切换；积分含网页独有积分，无积分模型按免费计)</span></h3>
+      <div class="chart-tabs" id="tabs-wb-gran">
+        <button data-g="日" class="active">日</button>
+        <button data-g="周">周</button>
+        <button data-g="月">月</button>
       </div>
       <div id="chart-wb-daily-total" class="chart"></div>
     </div>
@@ -176,8 +176,7 @@
   <!-- 明细表 -->
   <h3 class="table-title">历史记录</h3>
   <p class="table-note">
-    积分按（日 × 模型）合计记录，仅在「合计」行显示——账单的积分是整行合计，不拆分到 Token 类型，类型明细行的积分列显示「—」。「合计」行的积分单价 = 积分 ÷ 该日该模型总 Token。
-    有 Token 无积分记录按免费处理（积分 0、积分单价 0）；<span style="color:var(--warn);">「数据异常」</span>表示积分库有积分但主库没有 Token 记录，不参与汇率与积分单价计算。
+    积分按等价金额比例分摊到各 Token 类型并保留 2 位小数；无积分记录按免费处理，<span style="color:var(--warn);">「数据异常」</span>表示有积分无 Token（不计算积分单价）。
   </p>
   <div class="table-wrap">
     <div class="table-meta">

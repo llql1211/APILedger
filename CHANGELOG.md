@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ### Added
 - 新增 WorkBuddy 积分独立库 `data/workbuddy_credit.db`：按 `(time, platform, project, model)` 存小时级积分（报告按日聚合），与主库同样的替换 / 合并与幂等语义；`--rebuild` 同步清空重建
-- 新增 WorkBuddy 积分专题报告 `data/workbuddy_report.html`（由 `--workbuddy-report` 控制，默认关闭；`pixi run start` / `report` / `rebuild` 任务默认带上；旧参数 `--show-workbuddy-credits` 保留为兼容别名）：每日总 Token / 等价花费 / 积分、模型总 Token / 等价花费 / 积分、模型 Token / 费用 / 积分构成、各模型积分汇率变化趋势、每日模型用量变化趋势，以及按（日 × 模型 × 类型）的历史记录表格（含单价与积分单价）；有 Token 无积分按免费处理，有积分无 Token 标为数据异常
+- 新增 WorkBuddy 积分专题报告 `data/workbuddy_report.html`（由 `--workbuddy-report` 控制，默认关闭；`pixi run start` / `report` / `rebuild` 任务默认带上；旧参数 `--show-workbuddy-credits` 保留为兼容别名）：每日总用量（等价花费柱状 + Tokens 与积分曲线，日 / 周 / 月切换）、模型总 Token / 等价花费 / 积分、模型 Token / 费用 / 积分构成、各模型积分汇率变化趋势（tooltip 显示 4 位小数 ￥/积分与费用 / 积分）、每日模型用量变化趋势，以及按（日 × 模型 × 类型）的历史记录表格（含单价与积分单价）；有 Token 无积分按免费处理，有积分无 Token 标为数据异常；表格不写「合计」行，积分按等价金额比例分摊到各 Token 类型（保留 2 位小数，最大余数法补尾差）
 - 新增报告公共前端脚本 `src/report_common.js` 与专题报告脚本 / 模板 `src/workbuddy_report.js` / `src/workbuddy_report_template.html`；`pixi run check-workbuddy-report` 提供专题报告数据口径校验
 - 新增「各平台 Token / 费用对比」图：每平台两根横向条（Token / 费用），横轴为占总量百分比，按 Token 降序排列，位于「每日模型用量变化趋势」之前；Token 只统计 token 计量行，费用包含按次调用
 - 新增 Workbuddy 平台预设：识别 2026-12-21 起的新导出格式（`时间` / `模型` / 四类 token / `积分消耗` / `等价账单`，可选四类单价列），按「等价账单」（优先单价列 `tokens × 单价 / 1e6`，无单价列时按 0.02 : 1 : 4 : 1 兜底并告警）把费用拆成缓存输入 / 输入 / 输出 / 缓存写入；时间截断为日期入主库；积分写入独立库 `data/workbuddy_credit.db`，不进 `api_records`；`deepseek-v4.1-flash` → `DeepSeek-V4.1-Flash-1214`，`hy4flash-free` / `hy4flash` / `hy4-flash-free` → `HY-4-Flash`，`glm-5.3-flash` → `GLM-5.3-Flash`；项目默认 `dsh`；支持识别 `workbuddy_bill_<月份>_<时间戳>.csv` 并按数据日期重命名；旧格式账单不再支持

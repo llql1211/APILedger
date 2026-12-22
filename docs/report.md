@@ -2,6 +2,8 @@
 
 报告为**单文件自包含 HTML**：全部明细以 JSON 内嵌，echarts 内联（首次自动下载到本地），无需服务器、离线可用。每次运行主程序会更新 `data/report.html`（通用账单报告）；开启 `--workbuddy-report` 时另更新 `data/workbuddy_report.html`（WorkBuddy 积分专题报告）。只改报告展示层时可用 `pixi run report` 按现有数据库重新生成（不导入账单、不重建数据库）。
 
+两份报告页头均显示「账单最后更新」：取当前有效来源账单文件的最新修改时间（归档 / 原始文件保留源文件 mtime）；来源文件不可用时回退到数据库文件时间，仅重生成报告不会改变该时间。
+
 ## 开关与产物
 
 - 命令行参数 `--workbuddy-report` 控制是否额外生成 WorkBuddy 专题报告，**默认关闭**；`pixi run start` / `pixi run report` / `pixi run rebuild` 三个本机任务默认带上该参数，直接运行 `python src/main.py` 或 `--report-only` 不带时只生成通用报告。旧参数 `--show-workbuddy-credits` 保留为兼容别名。

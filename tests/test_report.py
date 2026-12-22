@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import datetime
 
 import pytest
 
@@ -450,6 +451,84 @@ class TestExportReport:
         assert "chart-wb-daily-total" in content
 
 
+class TestBillLastUpdated:
+    """账单最后更新: 取当前有效来源文件的最新修改时间, 非报告生成时间"""
+
+    def test_placeholder_replaced_in_both_reports(self, seeded_db):
+        html = build_html(seeded_db)
+        assert "__BILL_LAST_UPDATED__" not in html
+        assert "账单最后更新：" in html
+        assert "账单最后更新：—" not in html
+
+    def test_uses_latest_active_source_mtime(self, tmp_path, monkeypatch):
+        import report as report_module
+
+        archive = tmp_path / "archive"
+        raw = tmp_path / "raw"
+        archive.mkdir()
+        raw.mkdir()
+        monkeypatch.setattr(report_module, "ARCHIVE_DIR", str(archive))
+        monkeypatch.setattr(report_module, "RAW_DIR", str(raw))
+        (archive / "a.csv").write_text("a", encoding="utf-8")
+        (raw / "b.csv").write_text("b", encoding="utf-8")
+        (archive / "inactive.csv").write_text("c", encoding="utf-8")
+        t1, t2, t3 = 1_700_000_000, 1_700_000_100, 1_800_000_000
+        os.utime(archive / "a.csv", (t1, t1))
+        os.utime(raw / "b.csv", (t2, t2))
+        os.utime(archive / "inactive.csv", (t3, t3))
+        fallback = tmp_path / "db.sqlite"
+        fallback.write_text("", encoding="utf-8")
+        os.utime(fallback, (t2 + 100, t2 + 100))
+
+        got = report_module._infer_bill_last_updated(
+            ["a.csv", "b.csv"], [str(fallback)]
+        )
+        expected = datetime.fromtimestamp(t2).astimezone().strftime("%Y-%m-%d %H:%M")
+        assert got == expected
+
+    def test_falls_back_to_db_mtime(self, tmp_path, monkeypatch):
+        import report as report_module
+
+        archive = tmp_path / "archive"
+        raw = tmp_path / "raw"
+        archive.mkdir()
+        raw.mkdir()
+        monkeypatch.setattr(report_module, "ARCHIVE_DIR", str(archive))
+        monkeypatch.setattr(report_module, "RAW_DIR", str(raw))
+        fallback = tmp_path / "db.sqlite"
+        fallback.write_text("", encoding="utf-8")
+        t = 1_700_000_000
+        os.utime(fallback, (t, t))
+
+        got = report_module._infer_bill_last_updated(
+            ["missing.csv"], [str(fallback)]
+        )
+        expected = datetime.fromtimestamp(t).astimezone().strftime("%Y-%m-%d %H:%M")
+        assert got == expected
+        assert report_module._infer_bill_last_updated([], []) == ""
+
+    def test_report_html_uses_source_mtime_not_generation_time(
+        self, seeded_db, tmp_path, monkeypatch
+    ):
+        import report as report_module
+
+        archive = tmp_path / "archive"
+        raw = tmp_path / "raw"
+        archive.mkdir()
+        raw.mkdir()
+        monkeypatch.setattr(report_module, "ARCHIVE_DIR", str(archive))
+        monkeypatch.setattr(report_module, "RAW_DIR", str(raw))
+        (archive / "a.csv").write_text("a", encoding="utf-8")
+        (archive / "b.csv").write_text("b", encoding="utf-8")
+        t1, t2 = 1_700_000_000, 1_700_000_100
+        os.utime(archive / "a.csv", (t1, t1))
+        os.utime(archive / "b.csv", (t2, t2))
+        expected = datetime.fromtimestamp(t2).astimezone().strftime("%Y-%m-%d %H:%M")
+
+        html = build_html(seeded_db)
+        assert f"账单最后更新：{expected}" in html
+
+
 
 
 
@@ -606,9 +685,12 @@ class TestWorkbuddyReport:
         assert 'data-k="credit_price"' in html
         assert 'data-k="credit_rate"' in html
         assert '汇率(1积分=¥)' in html
+        assert 'class="rate-head"' in html
         assert "rowspan=" in html
         assert "__REPORT_COMMON_JS__" not in html
         assert "__REPORT_JS__" not in html
+        assert "__BILL_LAST_UPDATED__" not in html
+        assert "账单最后更新：" in html
         assert "function renderWbDailyTotal" in html
         assert "function renderWbModelTotal" in html
         assert "function renderWbModelComposition" in html

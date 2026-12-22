@@ -34,6 +34,7 @@
   body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; background: var(--bg); color: var(--text); padding: 24px; }
   h1 { font-size: 22px; }
   .page-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .bill-updated { font-size: 12px; color: var(--muted); margin-top: 4px; }
   .theme-toggle { padding: 4px 12px; border: 1px solid var(--border); background: var(--card); color: var(--muted); border-radius: 6px; cursor: pointer; font-size: 12px; white-space: nowrap; }
   .theme-toggle:hover { border-color: var(--primary); color: var(--accent); }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 20px; }
@@ -79,6 +80,7 @@
   th { cursor: pointer; user-select: none; font-weight: 600; }
   th:hover { background: var(--hover); }
   th .arrow { color: var(--muted); font-size: 10px; }
+  th.rate-head { text-align: center; }
   tr:hover { background: var(--row-hover); }
   tr.anomaly-row { background: var(--hover); }
   tr.anomaly-row td:nth-child(3) { color: var(--warn); font-weight: 600; }
@@ -95,7 +97,10 @@
 </head>
 <body>
   <div class="page-head">
-    <h1>📊 WorkBuddy 积分专题报告</h1>
+    <div>
+      <h1>📊 WorkBuddy 积分专题报告</h1>
+      <div class="bill-updated" id="bill-last-updated" title="当前有效账单文件的最新修改时间">账单最后更新：__BILL_LAST_UPDATED__</div>
+    </div>
     <button type="button" class="theme-toggle" id="btn-theme">🌙 暗色</button>
   </div>
 
@@ -211,7 +216,7 @@
           <th data-k="token_price" class="num">单价(¥/M)</th>
           <th data-k="credits" class="num">积分</th>
           <th data-k="credit_price" class="num">单价(积分/M)</th>
-          <th data-k="credit_rate" class="num">汇率(1积分=¥)</th>
+          <th data-k="credit_rate" class="rate-head">汇率(1积分=¥)</th>
         </tr>
       </thead>
       <tbody id="table-body"></tbody>

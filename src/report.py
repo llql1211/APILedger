@@ -18,15 +18,16 @@ APILedger - HTML 报告生成器
 import json
 import os
 import urllib.request
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from db import Database
 from credit_db import CreditDatabase
 from models import UNIT_CALL, normalize_unit
 from paths import (
-    CACHE_DIR, COMMON_REPORT_JS_PATH, CREDIT_DB_PATH, DATA_DIR, ECHARTS_PATH,
-    PROJECT_MAP_PATH, REPORT_JS_PATH, TEMPLATE_PATH, WORKBUDDY_REPORT_JS_PATH,
-    WORKBUDDY_TEMPLATE_PATH,
+    ARCHIVE_DIR, CACHE_DIR, COMMON_REPORT_JS_PATH, CREDIT_DB_PATH, DATA_DIR,
+    ECHARTS_PATH, PROJECT_MAP_PATH, RAW_DIR, REPORT_JS_PATH, TEMPLATE_PATH,
+    WORKBUDDY_REPORT_JS_PATH, WORKBUDDY_TEMPLATE_PATH,
 )
 
 # 报告属于用户数据, 与 input/archive/数据库同放 data/, 固定文件名, 重新生成即覆盖
@@ -415,8 +416,63 @@ def _read_text(path: str) -> str:
         return f.read()
 
 
+def _latest_source_mtime(source_files: List[str]) -> Optional[float]:
+    """当前仍被引用的来源账单文件的最新 mtime。
+
+    归档 / 原始文件用 shutil.copy2 或 move 保存, 保留源文件修改时间;
+    找不到文件时返回 None。
+    """
+    latest = None
+    for name in source_files or []:
+        base = os.path.basename(str(name or ""))
+        if not base:
+            continue
+        for directory in (ARCHIVE_DIR, RAW_DIR):
+            path = os.path.join(directory, base)
+            if not os.path.isfile(path):
+                continue
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                break
+            if latest is None or mtime > latest:
+                latest = mtime
+            break
+    return latest
+
+
+def _infer_bill_last_updated(
+    source_files: List[str],
+    fallback_paths: Optional[List[str]] = None,
+) -> str:
+    """推断「账单最后更新」时间: 有效来源文件最新 mtime, 回退到数据库文件 mtime。
+
+    不记录报告生成时间, 因此 --report-only 不会改变展示值; 无可用时间返回空串。
+    """
+    latest = _latest_source_mtime(source_files)
+    if latest is None:
+        for path in fallback_paths or []:
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            if latest is None or mtime > latest:
+                latest = mtime
+    if latest is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(latest).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
 def _render_report_html(
-    template_path: str, page_js_path: str, data: Dict[str, Any]
+    template_path: str,
+    page_js_path: str,
+    data: Dict[str, Any],
+    bill_last_updated: str = "",
 ) -> str:
     """把数据 / 公共 JS / 页面 JS / 主题配色注入模板, 生成单文件自包含 HTML。"""
     echarts_tag = _echarts_script_tag()
@@ -431,13 +487,17 @@ def _render_report_html(
     html = html.replace("__THEME_CSS_DARK__", _css_vars(THEMES["dark"]))
     html = html.replace("__PALETTE__", json.dumps(_chart_palettes(), ensure_ascii=False))
     html = html.replace("__ECHARTS_TAG__", echarts_tag)
+    html = html.replace("__BILL_LAST_UPDATED__", bill_last_updated or "—")
     return html
 
 
 def build_html(db: Database) -> str:
     """生成通用账单报告 HTML (全平台 RMB 口径, 不读取积分库, 不含积分内容)"""
+    last_updated = _infer_bill_last_updated(
+        db.list_source_files(), [db.db_path]
+    )
     return _render_report_html(
-        TEMPLATE_PATH, REPORT_JS_PATH, _build_report_data(db)
+        TEMPLATE_PATH, REPORT_JS_PATH, _build_report_data(db), last_updated
     )
 
 
@@ -446,9 +506,16 @@ def build_workbuddy_html(
     credit_db: Optional[CreditDatabase] = None,
 ) -> str:
     """生成 WorkBuddy 专题报告 HTML"""
+    source_files = db.list_source_files()
+    fallback_paths = [db.db_path]
+    if credit_db is not None:
+        source_files += credit_db.list_source_files()
+        fallback_paths.append(credit_db.db_path)
+    last_updated = _infer_bill_last_updated(source_files, fallback_paths)
     return _render_report_html(
         WORKBUDDY_TEMPLATE_PATH, WORKBUDDY_REPORT_JS_PATH,
         _build_workbuddy_report_data(db, credit_db=credit_db),
+        last_updated,
     )
 
 

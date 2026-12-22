@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [未发布]
 
 ### Added
+- 两份报告页头新增「账单最后更新」：取当前有效来源账单文件的最新修改时间（归档 / 原始文件保留源文件 mtime），来源文件不可用时回退到数据库文件时间；仅重生成报告不会改变该值
 - WorkBuddy 专题报告历史记录新增「汇率(1积分=¥)」列：按「模型×天」合并单元格（通常跨缓存输入 / 输入 / 输出 3 行），显示该模型该天的 `当日等价费用 ÷ 当日积分`；免费模型与数据异常显示 `—`
 - 新增 WorkBuddy 积分独立库 `data/workbuddy_credit.db`：按 `(time, platform, project, model)` 存小时级积分（报告按日聚合），与主库同样的替换 / 合并与幂等语义；`--rebuild` 同步清空重建
 - 新增 WorkBuddy 积分专题报告 `data/workbuddy_report.html`（由 `--workbuddy-report` 控制，默认关闭；`pixi run start` / `report` / `rebuild` 任务默认带上；旧参数 `--show-workbuddy-credits` 保留为兼容别名）：每日总用量（等价花费柱状 + Tokens 与积分曲线，日 / 周 / 月切换）、模型总 Token / 等价花费 / 积分、模型 Token / 费用 / 积分构成、各模型积分汇率变化趋势（tooltip 显示 4 位小数 ￥/积分与费用 / 积分）、每日模型用量变化趋势，以及按（日 × 模型 × 类型）的历史记录表格（含单价与积分单价）；有 Token 无积分按免费处理，有积分无 Token 标为数据异常；表格不写「合计」行，积分按等价金额比例分摊到各 Token 类型（保留 2 位小数，最大余数法补尾差）
@@ -56,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 使用趋势图移除费用均值线
 
 ### Fixed
+- WorkBuddy 专题报告历史记录「汇率(1积分=¥)」表头改为居中对齐，与合并单元格内容一致
 - 修复 Workbuddy 账单在只提供部分单价列（如上游只输出缓存输入 / 输入 / 输出单价、无缓存写入单价）时整体回退参考比例、导致明细表单价与账单实际单价不符的问题：现在只要求 token 大于 0 的类型具备单价，缺少所需单价或单价为空时才回退等价账单分摊
 - 修复「每日模型用量变化趋势」只显示前 15 个模型的问题：现在展示当前筛选下的全部模型（「每日平台用量变化趋势」同样不再截断）
 - 修复 Reverix 模型映射：新增 `deepseek-flash` → `DeepSeek-V4.1-Flash-1214` 映射及对应单价（0.02 / 1 / 4 元/百万 tokens）；项目仍取原始密钥名称，密钥的映射与隐藏由 `data/project_map.json` 负责

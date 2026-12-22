@@ -426,8 +426,7 @@ function renderAnomalyBanner(aggArg) {
     return;
   }
   el.style.display = 'block';
-  el.textContent = '⚠ 数据异常：以下（日 × 模型）在积分库有积分，但主库没有 Token 记录——'
-    + '计入总积分，不参与汇率、积分单价与 Token 类型构成：'
+  el.textContent = '⚠ 数据异常（有积分无 Token，仅计入总积分）：'
     + bad.map(k => `${k.date} · ${k.model}（${fmtNum(k.credits)} 积分）`).join('；');
 }
 

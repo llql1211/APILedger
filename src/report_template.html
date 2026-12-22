@@ -72,7 +72,7 @@
   .date-hint { font-size: 12px; color: var(--muted); align-self: center; }
   .btn { padding: 6px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: var(--primary); color: #fff; }
   .btn.secondary { background: var(--btn2-bg); color: var(--btn2-text); }
-  .table-title { font-size: 15px; margin: 20px 0 10px; }
+  .table-title { font-size: 15px; margin: 0; padding: 14px 14px 8px; }
   .table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   thead { background: var(--thead); }
@@ -142,7 +142,7 @@
   <!-- 图表 (全部由前端按当前筛选实时计算) -->
   <div class="chart-grid">
     <div class="chart-box wide">
-      <h3>使用趋势 <span class="hint">(费用柱状 / Tokens 与按次调用曲线，悬停看调用分类)</span></h3>
+      <h3>使用趋势 <span class="hint">(费用 / Tokens / 按次调用)</span></h3>
       <div class="chart-tabs" id="tabs-gran">
         <button data-g="日" class="active">日</button>
         <button data-g="周">周</button>
@@ -151,11 +151,11 @@
       <div id="chart-trend" class="chart"></div>
     </div>
     <div class="chart-box">
-      <h3>模型 Token / 费用对比 <span class="hint"></span></h3>
+      <h3>模型 Token / 费用对比</h3>
       <div id="chart-model" class="chart"></div>
     </div>
     <div class="chart-box">
-      <h3>模型 Token / 费用构成对比 <span class="hint">(右侧为每 1M Tokens 均价，由费用/用量实时折算)</span></h3>
+      <h3>模型 Token / 费用构成对比 <span class="hint">(右侧为 ¥/1M Tokens 均价)</span></h3>
       <div class="chart-tabs" id="tabs-stack">
         <button data-m="tokens" class="active">Token 类型</button>
         <button data-m="cost">费用</button>
@@ -163,15 +163,15 @@
       <div id="chart-stack" class="chart"></div>
     </div>
     <div class="chart-box">
-      <h3>项目 Token / 费用排序 <span class="hint">(Token 仅统计 token 计量行，费用含按次调用)</span></h3>
+      <h3>项目 Token / 费用排序</h3>
       <div id="chart-project" class="chart"></div>
     </div>
     <div class="chart-box">
-      <h3>按次调用工具 费用 / 次数排序 <span class="hint">(按调用类型汇总，悬停看工具明细)</span></h3>
+      <h3>按次调用工具 费用 / 次数排序</h3>
       <div id="chart-call" class="chart"></div>
     </div>
     <div class="chart-box">
-      <h3>各平台 Token / 费用对比 <span class="hint">(Token 仅统计 token 计量行，费用含按次调用)</span></h3>
+      <h3>各平台 Token / 费用对比</h3>
       <div id="chart-platform-bar" class="chart"></div>
     </div>
     <div class="chart-box wide" id="wb-usage-box">
@@ -191,7 +191,7 @@
       <div id="chart-platform-usage" class="chart"></div>
     </div>
     <div class="chart-box wide">
-      <h3>模型均价变化趋势 <span class="hint">(每 1M Tokens 均价)</span></h3>
+      <h3>模型均价变化趋势 <span class="hint">(¥/1M Tokens)</span></h3>
       <div class="chart-tabs" id="tabs-price">
         <button data-s="value" class="active">线性</button>
         <button data-s="log">对数</button>
@@ -201,8 +201,8 @@
   </div>
 
   <!-- 明细表 -->
-  <h3 class="table-title">历史记录</h3>
   <div class="table-wrap">
+    <h3 class="table-title">历史记录</h3>
     <div class="table-meta">
       <span style="display:flex;align-items:center;gap:10px;">
         <span id="table-count">共 0 条</span>

@@ -71,8 +71,8 @@
   .date-hint { font-size: 12px; color: var(--muted); align-self: center; }
   .btn { padding: 6px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; background: var(--primary); color: #fff; }
   .btn.secondary { background: var(--btn2-bg); color: var(--btn2-text); }
-  .table-title { font-size: 15px; margin: 20px 0 10px; }
-  .table-note { font-size: 12px; color: var(--muted); margin: 0 0 10px; line-height: 1.7; }
+  .table-title { font-size: 15px; margin: 0; padding: 14px 14px 4px; }
+  .table-note { font-size: 12px; color: var(--muted); margin: 0; padding: 0 14px 8px; line-height: 1.7; }
   .table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   thead { background: var(--thead); }
@@ -84,7 +84,7 @@
   tr:hover { background: var(--row-hover); }
   tr.anomaly-row { background: var(--hover); }
   tr.anomaly-row td:nth-child(3) { color: var(--warn); font-weight: 600; }
-  td.rate-cell { vertical-align: middle; text-align: center; color: var(--accent); font-weight: 600; }
+  td.rate-cell { vertical-align: middle; text-align: center; color: inherit; font-weight: 600; }
   td.rate-cell.muted-cell { color: var(--muted); font-weight: normal; }
   .table-meta { padding: 10px 14px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
   .pagination { display: flex; gap: 6px; align-items: center; }
@@ -135,8 +135,8 @@
     <div class="card"><div class="label">总 Tokens</div><div class="value tokens" id="c-tokens">-</div></div>
     <div class="card"><div class="label">总积分</div><div class="value credits" id="c-credits">-</div></div>
     <div class="card"><div class="label">总等效花费</div><div class="value cost" id="c-cost">-</div></div>
-    <div class="card"><div class="label">平均汇率（有效日×模型）</div><div class="value" id="c-rate">-</div></div>
-    <div class="card"><div class="label">数据异常（有积分无 Token）</div><div class="value" id="c-anomaly">-</div></div>
+    <div class="card"><div class="label">平均汇率</div><div class="value" id="c-rate">-</div></div>
+    <div class="card"><div class="label">数据异常</div><div class="value" id="c-anomaly">-</div></div>
   </div>
 
   <!-- 有积分无 Token 的数据异常提示 -->
@@ -144,7 +144,7 @@
 
   <div class="chart-grid">
     <div class="chart-box wide">
-      <h3>每日总用量 <span class="hint">(等价花费柱状 / Tokens 与积分曲线；日 / 周 / 月切换；积分含网页独有积分，无积分模型按免费计)</span></h3>
+      <h3>每日总用量 <span class="hint">(费用 / Tokens / 积分，可切日 / 周 / 月)</span></h3>
       <div class="chart-tabs" id="tabs-wb-gran">
         <button data-g="日" class="active">日</button>
         <button data-g="周">周</button>
@@ -153,11 +153,11 @@
       <div id="chart-wb-daily-total" class="chart"></div>
     </div>
     <div class="chart-box">
-      <h3>模型总 Token / 等价花费 / 积分对比 <span class="hint">(横轴为各自占总量百分比；有 Token 无积分的模型按免费)</span></h3>
+      <h3>模型总 Token / 等价花费 / 积分对比 <span class="hint">(各指标占比)</span></h3>
       <div id="chart-wb-model-total" class="chart"></div>
     </div>
     <div class="chart-box">
-      <h3>模型 Token / 费用 / 积分构成对比 <span class="hint">(Token 与费用按类型堆叠；积分按模型合计，账单不拆分到 Token 类型)</span></h3>
+      <h3>模型 Token / 费用 / 积分构成对比 <span class="hint">(积分按模型合计)</span></h3>
       <div class="chart-tabs" id="tabs-wb-stack">
         <button data-m="tokens" class="active">Token 类型</button>
         <button data-m="cost">费用</button>
@@ -166,11 +166,11 @@
       <div id="chart-wb-model-composition" class="chart"></div>
     </div>
     <div class="chart-box wide">
-      <h3>各模型积分汇率变化趋势 <span class="hint">(汇率 = 当日等价费用 ÷ 当日积分，即 1 积分 = 多少 ¥；仅同时有 Token 与积分的日×模型参与，免费模型与数据异常不上图；总体线 = Σ费用 ÷ Σ积分)</span></h3>
+      <h3>各模型积分汇率变化趋势 <span class="hint">(1积分=¥，虚线为总体)</span></h3>
       <div id="chart-wb-credit-rate" class="chart"></div>
     </div>
     <div class="chart-box wide">
-      <h3>每日模型用量变化趋势 <span class="hint">(按日 × 模型堆叠；可切换 Token / 等价花费 / 积分；无积分模型按免费计)</span></h3>
+      <h3>每日模型用量变化趋势 <span class="hint">(可切 Token / 费用 / 积分)</span></h3>
       <div class="chart-tabs" id="tabs-wb-usage">
         <button data-m="tokens" class="active">Token</button>
         <button data-m="cost">等价花费</button>
@@ -181,11 +181,11 @@
   </div>
 
   <!-- 明细表 -->
-  <h3 class="table-title">历史记录</h3>
-  <p class="table-note">
-    积分按等价金额比例分摊到各 Token 类型并保留 2 位小数；积分单价小于 10 保留 2 位小数、其余保留 1 位；无积分记录按免费处理，<span style="color:var(--warn);">「数据异常」</span>表示有积分无 Token（不计算积分单价与汇率）。最后一列按「模型×天」合并显示汇率（1 积分 = ¥）。
-  </p>
   <div class="table-wrap">
+    <h3 class="table-title">历史记录</h3>
+    <p class="table-note">
+      积分按等价金额分摊到各类型；积分单价 &lt;10 保留 2 位、其余 1 位；「数据异常」为有积分无 Token；末列按「模型×天」合并显示汇率。
+    </p>
     <div class="table-meta">
       <span style="display:flex;align-items:center;gap:10px;">
         <span id="table-count">共 0 条</span>

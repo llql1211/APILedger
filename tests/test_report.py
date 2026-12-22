@@ -550,6 +550,9 @@ class TestComputedPriceDisplay:
     def test_history_records_title(self, seeded_db):
         html = build_html(seeded_db)
         assert '<h3 class="table-title">历史记录</h3>' in html
+        assert html.index('<div class="table-wrap">') < html.index(
+            '<h3 class="table-title">历史记录</h3>'
+        )
 
 
 class TestTokenUsageDisplay:
@@ -687,6 +690,11 @@ class TestWorkbuddyReport:
         assert '汇率(1积分=¥)' in html
         assert 'class="rate-head"' in html
         assert "rowspan=" in html
+        assert html.index('<div class="table-wrap">') < html.index(
+            '<h3 class="table-title">历史记录</h3>'
+        )
+        assert 'color: inherit; font-weight: 600' in html
+        assert '<span style="color:var(--warn);">「数据异常」</span>' not in html
         assert "__REPORT_COMMON_JS__" not in html
         assert "__REPORT_JS__" not in html
         assert "__BILL_LAST_UPDATED__" not in html

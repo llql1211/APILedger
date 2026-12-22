@@ -34,7 +34,7 @@
 
 ## 积分独立库：`data/workbuddy_credit.db`
 
-与 `api_ledger.db` 分开存储 WorkBuddy 积分，不参与 `api_records`（主库没有积分列、没有积分行）。首次导入 WorkBuddy 积分账单时自动建库建表；库缺失或为空时报告仍可生成。
+与 `api_ledger.db` 分开存储 WorkBuddy 积分，不参与 `api_records`（主库没有积分列、没有积分行）。首次导入 WorkBuddy 积分账单时自动建库建表；库缺失或为空时 WorkBuddy 专题报告仍可生成（图表为空态）。
 
 ### 表：`workbuddy_credits`（聚合表）
 
@@ -56,4 +56,4 @@
 
 - 替换 / 合并语义与主库一致：同平台、文件名日期区段重叠的旧账单按整份替换或逐 key 合并，同一文件重导幂等
 - `--rebuild` 同步清空 `api_ledger.db` 与 `workbuddy_credit.db` 并从 `data/archive/` 重导；重建失败文件退回逻辑不变
-- 报告只在开启 `--show-workbuddy-credits` 时读取该库，默认关闭时不读
+- 只有开启 `--workbuddy-report` 生成 WorkBuddy 专题报告时才读取该库；通用报告与默认关闭时都不读

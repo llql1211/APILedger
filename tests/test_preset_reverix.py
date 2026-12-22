@@ -27,7 +27,7 @@ COST_COL = "消费 CNY"
 
 def make_row(model="gpt-6.3-astra", inp="150000", out="1000", cost="0.126000",
              when="2026-12-17 23:00:00", status="成功 / Success",
-             project="dsh"):
+             project="某人的dsh"):
     return {
         TIME_COL: when,
         STATUS_COL: status,
@@ -109,7 +109,7 @@ class TestParseRow:
 
     def test_unknown_model_skipped(self, reverix):
         """未配置单价的模型无法拆分输入, 跳过不猜测"""
-        assert parse(reverix, make_row(model="deepseek-flash")) is None
+        assert parse(reverix, make_row(model="unknown-model")) is None
 
     def test_error_status_skipped(self, reverix):
         assert parse(reverix, make_row(status="错误 / Error")) is None
@@ -118,8 +118,24 @@ class TestParseRow:
         assert parse(reverix, make_row(inp="0", out="0", cost="0")) is None
 
     def test_project_trimmed(self, reverix):
-        row = parse(reverix, make_row(project="  某人的dsh  "))[0]
-        assert row["project"] == "某人的dsh"
+        rows = parse(reverix, make_row(project="  某人的dsh  "))
+        assert rows and all(r["project"] == "dsh" for r in rows)
+
+    def test_other_project_skipped(self, reverix):
+        """只计入密钥名称为「某人的dsh」的记录, ji 等其他密钥跳过"""
+        assert parse(reverix, make_row(project="ji")) is None
+        assert parse(reverix, make_row(project="其他密钥")) is None
+
+    def test_deepseek_flash_mapped_and_split(self, reverix):
+        """deepseek-flash 按 0.02 / 1 / 4 拆分, 模型映射为 DeepSeek-V4.1-Flash-1214"""
+        rows = parse(reverix, make_row(
+            model="deepseek-flash", inp="150000", out="1000", cost="0.056000",
+        ))
+        by_type = {r["type"]: r for r in rows}
+        assert set(by_type) == {"缓存输入", "输入", "输出"}
+        assert by_type["缓存输入"]["tokens"] == 100000
+        assert by_type["输入"]["tokens"] == 50000
+        assert sum(r["cost"] for r in rows) == pytest.approx(0.056)
 
 
 class TestPresetContract:
@@ -131,12 +147,19 @@ class TestPresetContract:
         assert reverix.DEFAULTS["platform"] == "Reverix"
 
     def test_model_map(self, reverix):
-        assert reverix.MODEL_MAP == {"gpt-6.3-astra": "GPT-6.3-Astra"}
+        assert reverix.MODEL_MAP == {
+            "gpt-6.3-astra": "GPT-6.3-Astra",
+            "deepseek-flash": "DeepSeek-V4.1-Flash-1214",
+        }
 
     def test_prices(self, reverix):
         assert reverix.MODEL_PRICES == {
             "gpt-6.3-astra": {"缓存输入": 0.105, "输入": 2.1, "输出": 10.5},
+            "deepseek-flash": {"缓存输入": 0.02, "输入": 1.0, "输出": 4.0},
         }
+
+    def test_project_map(self, reverix):
+        assert reverix.PROJECT_MAP == {"某人的dsh": "dsh"}
 
     def test_detect_on_canonical_filename(self):
         mod = detect_preset(
@@ -226,9 +249,27 @@ class TestEndToEnd:
         pd.DataFrame([
             make_row(model="gpt-6.3-astra", inp="100000", out="1000",
                      cost="0.220500"),
-            make_row(model="deepseek-flash", when="2026-12-17 12:00:00"),
+            make_row(model="unknown-model", when="2026-12-17 12:00:00"),
         ], columns=HEADERS).to_csv(path, index=False, encoding="utf-8-sig")
 
         records = parse_records_from_file(str(path))
         assert records
         assert all(r["model"] == "GPT-6.3-Astra" for r in records)
+
+    def test_deepseek_and_ji_filter_end_to_end(self, tmp_path):
+        """deepseek-flash 映射为展示名; ji 密钥记录不计入"""
+        from importer import parse_records_from_file
+
+        path = tmp_path / "reverix_2026-12-17_2026-12-17.csv"
+        pd.DataFrame([
+            make_row(model="deepseek-flash", inp="150000", out="1000",
+                     cost="0.056000"),
+            make_row(model="gpt-6.3-astra", project="ji",
+                     inp="150000", out="1000", cost="0.126000"),
+        ], columns=HEADERS).to_csv(path, index=False, encoding="utf-8-sig")
+
+        records = parse_records_from_file(str(path))
+        assert records
+        assert all(r["project"] == "dsh" for r in records)
+        assert all(r["model"] == "DeepSeek-V4.1-Flash-1214" for r in records)
+        assert sum(r["cost"] for r in records) == pytest.approx(0.056)

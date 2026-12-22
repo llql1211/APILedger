@@ -3,6 +3,7 @@
 导出列 (由 WorkbuddyExport 输出):
     时间, 模型, 缓存输入, 输入, 输出, 积分消耗, 等价账单
     (+ 可选各类型单价列: 缓存输入单价 / 输入单价 / 输出单价 / 缓存写入单价, 元/百万 tokens;
+     只需覆盖账单中实际出现且 token > 0 的类型, 缺失类型的单价列不影响其他类型;
      兼容旧长列名 缓存输入token数 / 输入token数（不包括缓存输入） / 输出token数)
 
 关键点:
@@ -87,12 +88,12 @@ CREDITS_COLUMN = "积分消耗"
 EQUIV_COLUMN = "等价账单"
 
 # 单价列 (元/百万 tokens); 表头含「单价」且含对应类型关键词即命中。
-# 顺序按关键词长度降序匹配, 避免「缓存输入单价」被「输入单价」误配。
-PRICE_COLUMNS = {
-    "缓存写入": ("缓存写入单价",),
-    "缓存输入": ("缓存输入单价",),
-    "输入": ("输入单价",),
-    "输出": ("输出单价",),
+# 类型按关键词从长到短匹配, 避免「缓存输入单价」被「输入单价」误配。
+PRICE_COLUMN_KEYWORDS = {
+    "缓存写入": "缓存写入",
+    "缓存输入": "缓存输入",
+    "输入": "输入",
+    "输出": "输出",
 }
 
 # 标准类型 → 对应 token 列 (按输出顺序; 缓存写入在报告中归入缓存输入桶)
@@ -152,44 +153,53 @@ def normalize_credit_time(value) -> str:
 
 
 def _find_price_columns(headers) -> dict:
-    """从表头中找各类型的单价列 (词长序匹配, 避免「缓存输入单价」被「输入单价」抢走)。"""
+    """从表头中找各类型的单价列 (长关键词优先, 避免「缓存输入单价」被「输入单价」抢走)。"""
     found = {}
     used = set()
     for typ in ("缓存写入", "缓存输入", "输入", "输出"):
-        keywords = PRICE_COLUMNS[typ]
+        keyword = PRICE_COLUMN_KEYWORDS[typ]
         for header in headers:
             if header in used:
                 continue
             h = str(header)
-            if "单价" in h and any(kw in h for kw in keywords):
+            if "单价" in h and keyword in h:
                 found[typ] = header
                 used.add(header)
                 break
     return found
 
 
-def _unit_prices(raw_row: dict):
+def _optional_price(value):
+    """读取单价单元格: 空值 / 非数字返回 None, 合法的 0 仍返回 0.0。"""
+    text = str(value).strip().replace(",", "") if value is not None else ""
+    if not text:
+        return None
+    try:
+        return float(text)
+    except (ValueError, TypeError):
+        return None
+
+
+def _unit_prices(raw_row: dict, needed_types=None):
     """
-    读取上游输出的各类型单价列 (元/百万 tokens), 全部存在时返回 {类型: 单价},
-    否则返回 None (可见单价列不全, 走等价账单按参考比例兜底)。
+    读取上游输出的各类型单价列 (元/百万 tokens)。
+
+    needed_types 缺省为全部标准类型; 传入时只要求这些类型有单价
+    (账单中不存在的类型 / token 为 0 的类型不需要单价列)。
+    任一需要的类型缺少单价列或单元格为空时返回 None (走等价账单按参考比例兜底)。
     """
+    headers = list(raw_row.keys())
+    found = _find_price_columns(headers)
+    types = PRICE_COLUMN_KEYWORDS.keys() if needed_types is None else needed_types
     prices = {}
-    for typ, columns in PRICE_COLUMNS.items():
-        value = None
-        for column in columns:
-            if column in raw_row:
-                value = raw_row.get(column)
-                break
-        if value is None:
-            # 兼容「缓存输入(单价)」等变体列名: 含「单价」且含类型关键词
-            for header, cell in raw_row.items():
-                h = str(header)
-                if "单价" in h and any(kw in h for kw in columns):
-                    value = cell
-                    break
+    for typ in types:
+        header = found.get(typ)
+        if header is None:
+            return None
+        value = _optional_price(raw_row.get(header))
         if value is None:
             return None
-        prices[typ] = _to_float(value)
+        prices[typ] = value
     return prices
 
 
@@ -227,7 +237,7 @@ def parse_row(raw_row: dict, mapped_row: dict) -> list:
         return None
 
     equiv_fee = _to_float(_get_value(raw_row, (EQUIV_COLUMN,)))
-    prices = _unit_prices(raw_row)
+    prices = _unit_prices(raw_row, [typ for typ, _ in token_counts])
     if prices is not None:
         costs = {typ: tokens * prices[typ] / 1e6 for typ, tokens in token_counts}
         total = sum(costs.values())

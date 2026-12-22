@@ -100,6 +100,45 @@ class TestParseRow:
         assert sum(r["cost"] for r in rows) == pytest.approx(10.0)
         assert "缺少单价列" in capsys.readouterr().out
 
+    def test_three_price_columns_without_cache_write(self, workbuddy):
+        """上游只输出缓存输入 / 输入 / 输出三个单价列时也按单价拆分费用"""
+        raw = {
+            "时间": "2026-12-21T11:00",
+            "模型": "glm-5.3-flash",
+            "缓存输入": "591488",
+            "输入": "120208",
+            "输出": "4856",
+            "缓存输入单价": "0.23",
+            "输入单价": "0.8",
+            "输出单价": "2.8",
+            "积分消耗": "4.51",
+            "等价账单": "0.2458",
+        }
+        rows = parse(workbuddy, raw)
+        by_type = {r["type"]: r for r in rows}
+        assert set(by_type) == {"缓存输入", "输入", "输出"}
+        assert by_type["缓存输入"]["cost"] == pytest.approx(591488 * 0.23 / 1e6)
+        assert by_type["输入"]["cost"] == pytest.approx(120208 * 0.8 / 1e6)
+        assert by_type["输出"]["cost"] == pytest.approx(4856 * 2.8 / 1e6)
+
+    def test_blank_price_falls_back(self, workbuddy, capsys):
+        """单价单元格为空时视为缺少单价, 走等价账单兜底"""
+        raw = {
+            "时间": "2026-12-21T11:00",
+            "模型": "glm-5.3-flash",
+            "缓存输入": "1000",
+            "输入": "0",
+            "输出": "0",
+            "缓存输入单价": "",
+            "输入单价": "0.8",
+            "输出单价": "2.8",
+            "积分消耗": "0",
+            "等价账单": "1.0",
+        }
+        rows = parse(workbuddy, raw)
+        assert sum(r["cost"] for r in rows) == pytest.approx(1.0)
+        assert "缺少单价列" in capsys.readouterr().out
+
     def test_equiv_mismatch_warns(self, workbuddy, capsys):
         """Σ(tokens×单价) 与等价账单相差 ≥ 0.01 时告警"""
         raw = make_row(p_cache="0.2", p_in="2", p_out="8", p_cw="2", equiv="99")

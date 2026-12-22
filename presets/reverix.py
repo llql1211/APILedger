@@ -9,12 +9,16 @@
   - 账单只有合计的「输入 tokens」列, 其中同时包含「缓存输入」与「输入」;
     没有单独的缓存列。已知整行费用和三种单价, 按费用倒推缓存 token 数,
     再把一行拆成 缓存输入 / 输入 / 输出 三条标准记录。
-  - 单价 (元/百万 tokens): 缓存输入 0.105, 输入 2.1, 输出 10.5。
-    目前只有 gpt-6.3-astra 一个模型, 展示名映射为 GPT-6.3-Astra。
+  - 单价 (元/百万 tokens):
+      gpt-6.3-astra: 缓存输入 0.105, 输入 2.1, 输出 10.5
+      deepseek-flash: 缓存输入 0.02, 输入 1, 输出 4
+    展示名映射: gpt-6.3-astra → GPT-6.3-Astra,
+    deepseek-flash → DeepSeek-V4.1-Flash-1214。
   - 未配置单价的模型无法拆分输入, 直接跳过 (不猜测换算口径)。
   - 金额以账单「消费 CNY」为准; 各类型金额按单价权重分配,
     合计与账单消费一致。
-  - 平台默认 Reverix; 项目取「密钥名称」; 错误 / Error 行跳过。
+  - 平台默认 Reverix; 只计入密钥名称为「某人的dsh」的记录并映射为项目 dsh,
+    其他密钥 (如「ji」) 跳过; 状态为错误 / Error 的行跳过。
   - 原始导出文件名形如 usage-logs.xlsx, prepare_input 按表头识别后
     重命名为 reverix_<起>_<止>.csv。
 """
@@ -46,6 +50,12 @@ COMPUTED = {}
 # 模型名映射: 平台原始名 → 统一展示名
 MODEL_MAP = {
     "gpt-6.3-astra": "GPT-6.3-Astra",
+    "deepseek-flash": "DeepSeek-V4.1-Flash-1214",
+}
+
+# 只导入指定密钥 (原始项目名) 的记录, 并映射为报告项目名; 其他项目跳过
+PROJECT_MAP = {
+    "某人的dsh": "dsh",
 }
 
 # 标准计费类型
@@ -60,6 +70,11 @@ MODEL_PRICES = {
         CACHE_INPUT: 0.105,
         INPUT: 2.1,
         OUTPUT: 10.5,
+    },
+    "deepseek-flash": {
+        CACHE_INPUT: 0.02,
+        INPUT: 1.0,
+        OUTPUT: 4.0,
     },
 }
 
@@ -148,6 +163,11 @@ def parse_row(raw_row: dict, mapped_row: dict):
     if _is_error(raw_row.get(STATUS_COLUMN)):
         return None
 
+    raw_project = str(mapped_row.get("project", "")).strip()
+    project = PROJECT_MAP.get(raw_project)
+    if project is None:
+        return None  # 只计入指定密钥 (某人的dsh → dsh), 其他项目 (如 ji) 跳过
+
     model = str(mapped_row.get("model") or "").strip()
     prices = MODEL_PRICES.get(model)
     if not prices:
@@ -161,7 +181,7 @@ def parse_row(raw_row: dict, mapped_row: dict):
     cost = _to_float(mapped_row.get("cost", raw_row.get(COST_COLUMN)))
     mapped_row["cost"] = cost
     mapped_row["model"] = model
-    mapped_row["project"] = str(mapped_row.get("project", "")).strip()
+    mapped_row["project"] = project
 
     date = normalize_bill_date(mapped_row.get("bill_start"))
     if date:

@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ## [未发布]
 
+## [0.2.0] - 2026-12-22
+
 ### Added
 - WorkBuddy 专题报告顶部筛选栏新增关键词搜索（匹配模型 / 项目），同时作用于图表、汇总卡片与明细表
 - 两份报告页头新增「账单最后更新」：取当前有效来源账单文件的最新修改时间（归档 / 原始文件保留源文件 mtime），来源文件不可用时回退到数据库文件时间；仅重生成报告不会改变该值
@@ -42,8 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 新增「每日平台用量变化趋势」图，在「每日模型用量变化趋势」下方按平台展示每日 Token / 费用堆叠柱形趋势
 
 ### Changed
-- 两份报告「历史记录」标题、条数、每页条数、表格说明与分页合并为一行；WorkBuddy 表格说明精简为积分分摊与数据异常口径
-- 两份报告「历史记录」标题（及 WorkBuddy 表格说明）移入表格卡片内；WorkBuddy 表格说明中的异常提示与汇率值改用正文文字色
+- 两份报告「历史记录」标题、条数、每页条数、表格说明与分页合并为一行并移入表格卡片；WorkBuddy 表格说明精简为积分分摊与数据异常口径，异常提示与汇率值改用正文文字色
 - 精简两份报告模板的图表标题、说明和提示文案，保留必要口径信息
 - WorkBuddy 专题报告历史记录默认改为按日期由早到晚排序，积分单价（积分/M）按量级自适应保留小数位（小于 10 保留 2 位，其余保留 1 位）
 - 通用报告 `data/report.html` 不再包含任何积分数据 / 图表 / 文案，也不读取 `data/workbuddy_credit.db`；积分内容全部改由 WorkBuddy 专题报告展示
@@ -110,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 单文件自包含 HTML 报告：筛选、汇总卡片、使用趋势 / 模型对比 / 每日用量变化 / 均价趋势图表、明细表与明暗主题
 - `pixi run check-report` 校验报告图表的数据口径
 
-[未发布]: <https://github.com/llql1211/APILedger/compare/v0.1.1...HEAD>
+[未发布]: <https://github.com/llql1211/APILedger/compare/v0.2.0...HEAD>
+[0.2.0]: <https://github.com/llql1211/APILedger/compare/v0.1.1...v0.2.0>
 [0.1.1]: <https://github.com/llql1211/APILedger/compare/v0.1.0...v0.1.1>
 [0.1.0]: <https://github.com/llql1211/APILedger/releases/tag/v0.1.0>

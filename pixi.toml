@@ -3,7 +3,7 @@ authors = ["llql1211 <1390116067@qq.com>"]
 channels = ["conda-forge"]
 name = "APILedger"
 platforms = ["win-64"]
-version = "0.1.1"
+version = "0.2.0"
 
 [tasks]
 # 本机任务默认同时生成 WorkBuddy 积分专题报告 (直接 python src/main.py 默认关闭)

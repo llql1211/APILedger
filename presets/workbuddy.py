@@ -24,6 +24,7 @@
       deepseek-v4.1-flash → DeepSeek-V4.1-Flash-1214
       hy4flash-free / hy4flash / hy4-flash-free → HY-4-Flash
       glm-5.3-flash → GLM-5.3-Flash
+      kimi-k3.2-flash → Kimi-K3.2-Flash
   - 无 platform 列, 平台默认填 Workbuddy; 账单无项目列, 项目默认填 dsh。
   - 旧格式 (日期 / 模型名称 / 积分 表头) 不再支持, 需用新链路重新生成账单并重建。
   - 原始导出文件 workbuddy_bill_2026-12_20261220_223149.csv 按数据里的最早 / 最晚
@@ -64,6 +65,7 @@ MODEL_MAP = {
     "hy4flash": "HY-4-Flash",
     "hy4-flash-free": "HY-4-Flash",
     "glm-5.3-flash": "GLM-5.3-Flash",
+    "kimi-k3.2-flash": "Kimi-K3.2-Flash",
 }
 
 # 无单价列时的兜底参考比例 (缓存输入 : 输入 : 输出 : 缓存写入), 不是实际单价。

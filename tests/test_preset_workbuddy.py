@@ -205,6 +205,7 @@ class TestPresetContract:
             "hy4flash": "HY-4-Flash",
             "hy4-flash-free": "HY-4-Flash",
             "glm-5.3-flash": "GLM-5.3-Flash",
+            "kimi-k3.2-flash": "Kimi-K3.2-Flash",
         }
 
     def test_no_credit_price_table(self, workbuddy):
@@ -381,6 +382,21 @@ class TestEndToEnd:
         assert records[0]["model"] == "HY-4-Flash"
         assert records[0]["tokens"] == 300
         assert records[0]["cost"] == pytest.approx(300 * 1 / 1e6)
+
+    def test_kimi_model_mapping(self, tmp_path):
+        """kimi-k3.2-flash 在主库与积分库统一映射为 Kimi-K3.2-Flash"""
+        from importer import parse_credit_records_from_file, parse_records_from_file
+
+        row = make_row(time="2026-12-20T01:00", model="kimi-k3.2-flash",
+                       cache_input="1000", inp="2000", out="3000", cache_write="0",
+                       credits="5", equiv="0.028", p_cache="0.04", p_in="2",
+                       p_out="8", p_cw="2")
+        path = self.write(tmp_path, [row], PRICE_HEADERS)
+        records = parse_records_from_file(path)
+        assert {r["model"] for r in records} == {"Kimi-K3.2-Flash"}
+        assert sum(r["cost"] for r in records) == pytest.approx(0.02804)
+        credits = parse_credit_records_from_file(path)
+        assert [c["model"] for c in credits] == ["Kimi-K3.2-Flash"]
 
     def test_total_row_only_skipped_end_to_end(self, tmp_path):
         from importer import parse_records_from_file

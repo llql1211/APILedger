@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ## [未发布]
 
+### Fixed
+- Paratera 账单只导入「结算状态」为「已结算」的行：此前仅跳过「结算中」，新出现的「未结算」行（费用为 0）会被计入用量并拉低均价；结算后由新账单重新导入
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

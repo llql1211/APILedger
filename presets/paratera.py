@@ -8,6 +8,8 @@
       旧版 (2026-07 及以前): "输入:52,110tokens" / "输出:..." / "缓存输入:..."
       新版 (2026-08 起):    "文本输入:61,444tokens" / "文本输出:..." / "缓存输入:..."
   - 该列 2026-10 起由 "配置描述" 更名为 "规格", 两版表头都要兼容 (见 DESC_COLUMNS)
+  - 只导入 "结算状态" 为 "已结算" 的行; "未结算" / "结算中" 金额为 0,
+    提前导入会把 token 计入用量、拉低均价, 等平台结算后由新账单重新导入
   - 无 platform 列, 默认填 Paratera
   - 金额在 "费用(元)" 列
 """
@@ -57,6 +59,9 @@ TYPE_MAP = {
 # 需要跳过的 type 原始值
 SKIP_TYPES = {"缓存存储"}
 
+# 只有该状态的行才计入统计; 账单没有 "结算状态" 列时按已结算处理
+SETTLED_STATUS = "已结算"
+
 # 模型名映射
 MODEL_MAP = {
     "DeepSeek-V4-Flash": "DeepSeek-V4-Flash",
@@ -95,8 +100,10 @@ def parse_row(raw_row: dict, mapped_row: dict) -> dict | None:
     mapped_row:  COLUMN_MAPPING 已提取的字段
     返回合并后的 row。明细列解析失败则返回 None 跳过该行。
     """
-    # 跳过未结算账单 (结算中: 金额为 0; 待 "已结算" 账单出来后再导入, 避免污染统计)
-    if str(raw_row.get("结算状态", "")).strip() == "结算中":
+    # 跳过未结算账单: "未结算" / "结算中" 金额为 0, 提前导入会虚增用量并拉低均价;
+    # 待平台结算后, 新账单里的同批行会以 "已结算" 状态重新导入
+    status = raw_row.get("结算状态")
+    if status is not None and str(status).strip() != SETTLED_STATUS:
         return None
 
     desc = _get_desc(raw_row)

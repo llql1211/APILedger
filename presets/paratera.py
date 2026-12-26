@@ -70,6 +70,7 @@ MODEL_MAP = {
     "DeepSeek-V4.1-Flash-1017": "DeepSeek-V4.1-Flash-1017",
     "GLM-5":             "GLM-5",
     "Hy4-Flash":         "HY-4-Flash",
+    "Hy4.1-Flash":       "Hy-4.1-Flash",
     "Kimi-K2.5":         "Kimi-K2.5",
     "Qwen3.5-122B-A10B": "Qwen3.5-122B-A10B",
     "Qwen3.5-35B-A3B":   "Qwen3.5-35B-A3B",

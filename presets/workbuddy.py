@@ -23,6 +23,7 @@
   - 模型名映射 (兼容映射, 上游已输出展示名):
       deepseek-v4.1-flash → DeepSeek-V4.1-Flash-1214
       hy4flash-free / hy4flash / hy4-flash-free → HY-4-Flash
+      hy4.1-flash → Hy-4.1-Flash
       glm-5.3-flash → GLM-5.3-Flash
       kimi-k3.2-flash → Kimi-K3.2-Flash
   - 无 platform 列, 平台默认填 Workbuddy; 账单无项目列, 项目默认填 dsh。
@@ -64,6 +65,7 @@ MODEL_MAP = {
     "hy4flash-free": "HY-4-Flash",
     "hy4flash": "HY-4-Flash",
     "hy4-flash-free": "HY-4-Flash",
+    "hy4.1-flash": "Hy-4.1-Flash",
     "glm-5.3-flash": "GLM-5.3-Flash",
     "kimi-k3.2-flash": "Kimi-K3.2-Flash",
 }

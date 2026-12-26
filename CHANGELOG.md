@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 ## [未发布]
 
 ### Added
+- Workbuddy 预设新增模型映射 `hy4.1-flash` → `Hy-4.1-Flash`，Paratera 预设新增 `Hy4.1-Flash` → `Hy-4.1-Flash`（官方单价：缓存输入 0.02 / 输入 0.5 / 输出 2 元/百万 tokens；费用仍以账单为准，不内置价表）
 - Workbuddy 预设新增模型映射 `kimi-k3.2-flash` → `Kimi-K3.2-Flash`（主库与积分库同步生效）
 
 ### Fixed

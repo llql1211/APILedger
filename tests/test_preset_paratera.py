@@ -104,6 +104,9 @@ class TestPresetContract:
     def test_model_map_hy4_flash(self, paratera):
         assert paratera.MODEL_MAP["Hy4-Flash"] == "HY-4-Flash"
 
+    def test_model_map_hy41_flash(self, paratera):
+        assert paratera.MODEL_MAP["Hy4.1-Flash"] == "Hy-4.1-Flash"
+
 
 class _PrepContext:
     """prepare_input 钩子的最小桩件"""

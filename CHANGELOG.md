@@ -19,9 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ## [未发布]
 
+## [0.2.1] - 2026-12-27
+
 ### Added
 - Workbuddy 预设新增模型映射 `hy4.1-flash` → `Hy-4.1-Flash`，Paratera 预设新增 `Hy4.1-Flash` → `Hy-4.1-Flash`（官方单价：缓存输入 0.02 / 输入 0.5 / 输出 2 元/百万 tokens；费用仍以账单为准，不内置价表）
 - Workbuddy 预设新增模型映射 `kimi-k3.2-flash` → `Kimi-K3.2-Flash`（主库与积分库同步生效）
+
+### Changed
+- Pixi 环境与任务配置并入 `pyproject.toml` 的 `[tool.pixi.*]`，移除 `pixi.toml`（`pixi run start` / `report` / `rebuild` 等命令不变）
+- 精简 README 为面向使用者的快速开始与平台说明，并补充报告预览截图
 
 ### Fixed
 - Paratera 账单只导入「结算状态」为「已结算」的行：此前仅跳过「结算中」，新出现的「未结算」行（费用为 0）会被计入用量并拉低均价；结算后由新账单重新导入
@@ -118,7 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 单文件自包含 HTML 报告：筛选、汇总卡片、使用趋势 / 模型对比 / 每日用量变化 / 均价趋势图表、明细表与明暗主题
 - `pixi run check-report` 校验报告图表的数据口径
 
-[未发布]: <https://github.com/llql1211/APILedger/compare/v0.2.0...HEAD>
+[未发布]: <https://github.com/llql1211/APILedger/compare/v0.2.1...HEAD>
+[0.2.1]: <https://github.com/llql1211/APILedger/compare/v0.2.0...v0.2.1>
 [0.2.0]: <https://github.com/llql1211/APILedger/compare/v0.1.1...v0.2.0>
 [0.1.1]: <https://github.com/llql1211/APILedger/compare/v0.1.0...v0.1.1>
 [0.1.0]: <https://github.com/llql1211/APILedger/releases/tag/v0.1.0>

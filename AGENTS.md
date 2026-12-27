@@ -1,6 +1,6 @@
 # AGENTS.md — APILedger
 
-命令行导入账单 → SQLite → 单文件 HTML 报告；源码平铺在 `src/`，不打包发布。通用约定（提交、Changelog、版本号等）见 `~/.dsh/AGENTS.md`。
+命令行导入账单 → SQLite → 单文件 HTML 报告；源码平铺在 `src/`，不打包发布。
 
 ## 约定
 

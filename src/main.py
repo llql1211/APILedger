@@ -27,7 +27,7 @@ APILedger - API 账单管理工具 (命令行入口)
                    完成后生成报告并打开浏览器
     --no-open      生成报告但不弹出浏览器
     --workbuddy-report  同时生成 WorkBuddy 积分专题报告 data/workbuddy_report.html
-                   (默认关闭; 本机 pixi.toml 的 start / report / rebuild 任务默认带上;
+                   (默认关闭; 本机 pyproject.toml 的 start / report / rebuild 任务默认带上;
                    旧参数 --show-workbuddy-credits 保留为兼容别名)
 """
 
@@ -480,7 +480,7 @@ def main():
         "--workbuddy-report", "--show-workbuddy-credits",
         dest="workbuddy_report", action="store_true",
         help="同时生成 WorkBuddy 积分专题报告 data/workbuddy_report.html "
-             "(默认关闭; pixi.toml 的 start / report / rebuild 任务默认带上; "
+             "(默认关闭; pyproject.toml 的 start / report / rebuild 任务默认带上; "
              "旧参数 --show-workbuddy-credits 保留为兼容别名)",
     )
     args = parser.parse_args()

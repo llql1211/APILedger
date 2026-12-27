@@ -245,9 +245,10 @@ class TestWorkbuddyCreditsSwitch:
     def test_pixi_tasks_enable_credits_by_default(self):
         import main
         root = os.path.dirname(os.path.dirname(os.path.abspath(main.__file__)))
-        text = open(os.path.join(root, "pixi.toml"), encoding="utf-8").read()
+        text = open(os.path.join(root, "pyproject.toml"), encoding="utf-8").read()
+        section = text.split("[tool.pixi.tasks]", 1)[1].split("\n[", 1)[0]
         for task in ("start", "report", "rebuild"):
-            line = next(l for l in text.splitlines() if l.startswith(task + " ="))
+            line = next(l for l in section.splitlines() if l.startswith(task + " ="))
             assert "--workbuddy-report" in line
 
 

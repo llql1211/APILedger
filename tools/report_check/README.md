@@ -23,7 +23,7 @@ node tools/report_check/check_workbuddy.mjs data/workbuddy_report.html
 
 ## 依赖
 
-- `node >= 18`（见 `pixi.toml` 的 `nodejs`）
+- `node >= 18`（见 `pyproject.toml` 的 `[tool.pixi.dependencies]`）
 - 不联网、不需要浏览器：DOM 与 ECharts 用桩件替代
 
 ## 检查项

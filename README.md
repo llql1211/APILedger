@@ -92,13 +92,12 @@ APILedger/
 │   ├── report.html           # 通用账单报告
 │   └── workbuddy_report.html # WorkBuddy 积分专题报告 (可选)
 ├── .cache/                     # 第三方下载缓存 (echarts.min.js, 不入库)
-├── pixi.toml / pixi.lock       # Pixi 环境与任务清单 (依赖唯一来源)
-└── pyproject.toml              # 项目元数据 + pytest 配置 (不打包发布)
+├── pyproject.toml / pixi.lock  # 项目元数据、pytest 配置与 Pixi 环境 / 任务 / 依赖 (唯一来源)
 ```
 
 ## 依赖与环境
 
-依赖与任务统一在 [pixi.toml](pixi.toml) 中声明（conda-forge）：`pandas` / `openpyxl`（账单读取）、`pytest`（测试）、`nodejs`（报告脚本校验，仅开发用）。
+依赖与任务统一在 [pyproject.toml](pyproject.toml) 的 `[tool.pixi.*]` 中声明（conda-forge）：`pandas` / `openpyxl`（账单读取）、`pytest`（测试）、`nodejs`（报告脚本校验，仅开发用）。
 
 | 命令 | 作用 |
 | :--- | :--- |
